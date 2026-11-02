@@ -1,7 +1,7 @@
 ## Architecture
 
 This project uses a microservices architecture with the following services:
-- **API Gateway** (Port 8080) - Entry point for the frontend; routes requests to backend services and can perform initial JWT checks.
+- **API Gateway** (Port 8000) - Entry point for the frontend; routes requests to backend services and can perform initial JWT checks.
 - **Auth Service** (Port 8081) - Registration, login, token issuance, roles, and permissions.
 - **Users Service** (Port 8082) - User profiles, account status, and Admin account management.
 - **Courses Service** (Port 8083) - Course information, categories, course submission, and Admin review before publication.
@@ -23,12 +23,12 @@ Only API Gateway, Auth, Users, and Courses currently exist in source. Ports 8084
 
 | Service / directory | Default port | Port environment variable | Gateway path |
 | --- | --- | --- | --- |
-| `api-gateway` | 8080 | `GATEWAY_PORT` | Frontend entry point |
+| `api-gateway` | 8000 | `GATEWAY_PORT` | Frontend entry point |
 | `auth` | 8081 | `AUTH_PORT` | `/api/auth/**` |
 | `users` | 8082 | `USERS_PORT` | `/api/users/**` |
 | `courses` | 8083 | `COURSES_PORT` | `/api/courses/**` |
 
-Gateway preserves the complete request path, query, method, and body. For example, `http://localhost:8080/api/users/123` is forwarded to `http://localhost:8082/api/users/123`. Future controllers must use these same `/api/<service>` prefixes. No business controllers exist yet, so a 404 response alone does not verify routing.
+Gateway preserves the complete request path, query, method, and body. For example, `http://localhost:8000/api/users/123` is forwarded to `http://localhost:8082/api/users/123`. Future controllers must use these same `/api/<service>` prefixes. No business controllers exist yet, so a 404 response alone does not verify routing.
 
 Gateway upstream URLs can be overridden independently:
 
@@ -75,12 +75,12 @@ Open four PowerShell terminals in the backend directory. Start Auth, Users, and 
 .\api-gateway\mvnw.cmd -f api-gateway/pom.xml spring-boot:run
 ```
 
-Example: to move Users to port 8182, set `$env:USERS_PORT = '8182'` in both the Users and Gateway terminals before starting them. Alternatively, set `$env:USERS_SERVICE_URL = 'http://localhost:8182'` only in the Gateway terminal. To move Gateway itself, set `$env:GATEWAY_PORT = '8180'` in its terminal and point the frontend at that port.
+Example: to move Users to port 8182, set `$env:USERS_PORT = '8182'` in both the Users and Gateway terminals before starting them. Alternatively, set `$env:USERS_SERVICE_URL = 'http://localhost:8182'` only in the Gateway terminal. To move Gateway itself from its default port 8000, set `$env:GATEWAY_PORT = '8180'` in its terminal and point the frontend at that port.
 
 ### Verify before deployment
 
 - Confirm startup logs show the intended, distinct ports. If a port is occupied, free it or override that service's port and update Gateway's upstream configuration.
 - Check `/actuator/health` directly on each service's port. Gateway, Users, and Courses currently have no security starter; Auth has Spring Security defaults and may require authentication. Keep the existing security behavior.
-- Gateway does not publish separate routes for backend Actuator endpoints. Its own `http://localhost:8080/actuator/health` checks Gateway only.
+- Gateway does not publish separate routes for backend Actuator endpoints. Its own `http://localhost:8000/actuator/health` checks Gateway only.
 - Gateway routing tests exercise all three routes against fake HTTP upstreams, verify preserved request details, service selection, port-based upstream overrides, and full-URL precedence, and confirm unmatched paths and Gateway health never reach those upstreams. They do not verify business APIs, database readiness, or authentication behavior in the real services.
 - Docker, deployment networking, JWT verification, and CORS configuration are outside this setup.
