@@ -33,7 +33,7 @@ $mavenExecutable = Get-ChildItem -LiteralPath "$env:USERPROFILE/.m2/wrapper/dist
 ```
 
 Auth chạy mặc định tại `http://localhost:8081`. Nếu Gateway đang chạy, có thể gọi
-cùng đường dẫn qua `http://localhost:8080`; không cần chạy Users/Courses để dùng Auth.
+cùng đường dẫn qua `http://localhost:8000`; không cần chạy Users/Courses để dùng Auth.
 Swagger chung tại Gateway và logout là những bước riêng, chưa được cấu hình ở đây.
 
 ## Hợp đồng HTTP
@@ -107,7 +107,7 @@ Chưa có OTP xác minh quyền sở hữu email.
 Khởi động Auth trước. Dùng email mới mỗi lần muốn tạo tài khoản mới:
 
 ```powershell
-$baseUrl = 'http://localhost:8081/api/auth' # Đổi cổng thành 8080 khi dùng Gateway
+$baseUrl = 'http://localhost:8081/api/auth' # Đổi cổng thành 8000 khi dùng Gateway
 $email = "student-$([guid]::NewGuid())@example.com"
 $emailBody = @{ email = $email } | ConvertTo-Json
 Invoke-RestMethod -Method Post -Uri "$baseUrl/check-email" -ContentType 'application/json' -Body $emailBody
