@@ -38,6 +38,12 @@ Gateway upstream URLs can be overridden independently:
 | `USERS_SERVICE_URL` | `http://localhost:${USERS_PORT:8082}` |
 | `COURSES_SERVICE_URL` | `http://localhost:${COURSES_PORT:8083}` |
 
+### CORS and API documentation
+
+The Gateway allows browser requests from the local frontend origin `http://localhost:5173` with the API methods and `Authorization` / `Content-Type` headers. Add the frontend's deployed origin to the Gateway CORS configuration when deploying the UI elsewhere.
+
+The shared Swagger UI is available at `http://localhost:8000/api/docs`. It lists Auth, Users, and Courses specs at `/api/auth/v3/api-docs`, `/api/users/v3/api-docs`, and `/api/courses/v3/api-docs`. Auth's OpenAPI endpoint is public so Swagger UI can load it; the Auth API's own protected routes still require Bearer authentication. Users and Courses do not have business controllers yet, so their current specs contain no business operations.
+
 The `${VARIABLE:default}` notation uses the variable when set and otherwise its default. Full service URLs take precedence over the port-based defaults. Environment variables belong to each process: when changing a backend port, also set that variable in the Gateway terminal, or provide its full service URL there. Standard Spring Boot overrides such as `SERVER_PORT` or `--server.port` also work; these do not automatically update Gateway upstreams.
 
 ### Prerequisites and build
