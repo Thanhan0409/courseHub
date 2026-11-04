@@ -1,7 +1,7 @@
 :root {
-  font-family: system-ui, 'Segoe UI', sans-serif;
-  color: #213547;
-  background: #f5f8f7;
+  font-family: 'DM Sans', Arial, sans-serif;
+  color: #0f172a;
+  background: #f8fafc;
   font-synthesis: none;
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
@@ -9,15 +9,19 @@
 }
 
 * { box-sizing: border-box; }
-body { margin: 0; min-width: 320px; }
-#app { min-height: 100svh; display: grid; place-items: center; padding: 24px; }
-.starter { max-width: 640px; text-align: center; }
-.eyebrow { color: #237a57; font-size: 0.8rem; font-weight: 700; letter-spacing: 0.12em; }
-h1 { font-size: clamp(2.2rem, 8vw, 4rem); line-height: 1.15; margin: 16px 0; }
-p { line-height: 1.6; }
-button, a { font: inherit; }
-button { margin: 16px 0; padding: 12px 20px; border: 0; border-radius: 8px; background: #237a57; color: white; cursor: pointer; }
-button:hover { background: #195e42; }
-button:focus-visible, a:focus-visible { outline: 3px solid #237a57; outline-offset: 4px; }
-a { color: #237a57; }
-.hint { color: #52665e; font-size: 0.9rem; }
+html, body, #app { min-height: 100%; }
+body { min-width: 320px; margin: 0; }
+button, input, textarea { font: inherit; }
+button, a { -webkit-tap-highlight-color: transparent; }
+button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visible {
+  outline: 3px solid #818cf8;
+  outline-offset: 3px;
+}
+.starter { width: min(100% - 32px, 640px); margin: 0 auto; padding: 12vh 0; text-align: center; }
+.starter .eyebrow { color: #237a57; font-size: 0.8rem; font-weight: 700; letter-spacing: 0.12em; }
+.starter h1 { font-size: clamp(2.2rem, 8vw, 4rem); line-height: 1.15; margin: 16px 0; }
+.starter p { line-height: 1.6; }
+.starter button { margin: 16px 0; padding: 12px 20px; border: 0; border-radius: 8px; background: #237a57; color: white; cursor: pointer; }
+.starter button:hover { background: #195e42; }
+.starter a { color: #237a57; }
+.starter .hint { color: #52665e; font-size: 0.9rem; }
