@@ -140,6 +140,21 @@ class AuthFlowTests {
     }
 
     @Test
+    void openApiSpecIsPublicAndDocumentsAuthEndpoints() throws Exception {
+        try (var client = HttpClient.newHttpClient()) {
+            var request = HttpRequest.newBuilder(uri("/v3/api-docs"))
+                    .timeout(Duration.ofSeconds(10)).GET().build();
+            var response = client.send(request, HttpResponse.BodyHandlers.ofString());
+            assertEquals(200, response.statusCode(), response.body());
+            assertEquals("/", json(response).path("servers").get(0).path("url").asText());
+            assertTrue(response.body().contains("/api/auth/check-email"));
+            assertTrue(response.body().contains("/api/auth/register"));
+            assertTrue(response.body().contains("/api/auth/login"));
+            assertTrue(response.body().contains("/api/auth/me"));
+        }
+    }
+
+    @Test
     void expiredTokenIsRejectedWithoutWaiting() throws Exception {
         var now = clock.instant();
         String token = sign(JwtClaimsSet.builder().issuer(JwtConfig.ISSUER).subject(UUID.randomUUID().toString())

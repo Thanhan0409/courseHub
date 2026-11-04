@@ -21,6 +21,8 @@ import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 class GatewayRoutingTests {
@@ -35,8 +37,16 @@ class GatewayRoutingTests {
                 server.createContext("/", exchange -> {
                     UPSTREAM_CALLS.incrementAndGet();
                     String body = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
-                    byte[] response = (exchange.getRequestMethod() + "|" + exchange.getRequestURI()
-                            + "|" + body).getBytes(StandardCharsets.UTF_8);
+                    String requestPath = exchange.getRequestURI().getPath();
+                    boolean openApiRequest = requestPath.endsWith("/v3/api-docs");
+                    String responseBody = openApiRequest
+                            ? "{\"openapi\":\"3.1.0\",\"info\":{\"title\":\"" + service
+                                    + "\",\"version\":\"test\"},\"paths\":{}}"
+                            : exchange.getRequestMethod() + "|" + exchange.getRequestURI() + "|" + body;
+                    if (openApiRequest) {
+                        exchange.getResponseHeaders().set("Content-Type", "application/json");
+                    }
+                    byte[] response = responseBody.getBytes(StandardCharsets.UTF_8);
                     exchange.getResponseHeaders().set("X-Upstream", service);
                     exchange.sendResponseHeaders(200, response.length);
                     try (var output = exchange.getResponseBody()) {
@@ -109,6 +119,68 @@ class GatewayRoutingTests {
             assertEquals(200, health.statusCode());
         }
         assertEquals(callsBefore, UPSTREAM_CALLS.get());
+    }
+
+    @Test
+    void allowsCorsPreflightFromFrontendAndRejectsOtherOrigins() throws Exception {
+        try (HttpClient client = HttpClient.newHttpClient()) {
+            var allowed = client.send(HttpRequest.newBuilder(gatewayUri("/api/auth/check-email"))
+                            .timeout(Duration.ofSeconds(10))
+                            .header("Origin", "http://localhost:5173")
+                            .header("Access-Control-Request-Method", "POST")
+                            .header("Access-Control-Request-Headers", "authorization,content-type")
+                            .method("OPTIONS", HttpRequest.BodyPublishers.noBody()).build(),
+                    HttpResponse.BodyHandlers.ofString());
+            assertEquals(200, allowed.statusCode(), allowed.body());
+            assertEquals("http://localhost:5173",
+                    allowed.headers().firstValue("Access-Control-Allow-Origin").orElseThrow());
+            assertTrue(allowed.headers().firstValue("Access-Control-Allow-Methods").orElseThrow().contains("POST"));
+            String allowedHeaders = allowed.headers().firstValue("Access-Control-Allow-Headers").orElseThrow()
+                    .toLowerCase();
+            assertTrue(allowedHeaders.contains("authorization"));
+            assertTrue(allowedHeaders.contains("content-type"));
+
+            var rejected = client.send(HttpRequest.newBuilder(gatewayUri("/api/auth/check-email"))
+                            .timeout(Duration.ofSeconds(10))
+                            .header("Origin", "http://localhost:5174")
+                            .header("Access-Control-Request-Method", "POST")
+                            .method("OPTIONS", HttpRequest.BodyPublishers.noBody()).build(),
+                    HttpResponse.BodyHandlers.ofString());
+            assertEquals(403, rejected.statusCode(), rejected.body());
+            assertFalse(rejected.headers().firstValue("Access-Control-Allow-Origin").isPresent());
+        }
+    }
+
+    @Test
+    void exposesSharedSwaggerUiAndProxiesServiceOpenApiSpecs() throws Exception {
+        try (HttpClient client = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NORMAL).build()) {
+            var ui = client.send(HttpRequest.newBuilder(gatewayUri("/api/docs"))
+                            .timeout(Duration.ofSeconds(10)).GET().build(),
+                    HttpResponse.BodyHandlers.ofString());
+            assertEquals(200, ui.statusCode(), ui.body());
+            assertTrue(ui.body().toLowerCase().contains("swagger-ui"));
+
+            var swaggerConfig = client.send(HttpRequest.newBuilder(gatewayUri("/v3/api-docs/swagger-config"))
+                            .timeout(Duration.ofSeconds(10)).GET().build(),
+                    HttpResponse.BodyHandlers.ofString());
+            assertEquals(200, swaggerConfig.statusCode(), swaggerConfig.body());
+            assertTrue(swaggerConfig.body().contains("Auth"));
+            assertTrue(swaggerConfig.body().contains("Users"));
+            assertTrue(swaggerConfig.body().contains("Courses"));
+            assertTrue(swaggerConfig.body().contains("/api/auth/v3/api-docs"));
+            assertTrue(swaggerConfig.body().contains("/api/users/v3/api-docs"));
+            assertTrue(swaggerConfig.body().contains("/api/courses/v3/api-docs"));
+
+            for (String service : UPSTREAMS.keySet()) {
+                String path = "/api/" + service + "/v3/api-docs";
+                var spec = client.send(HttpRequest.newBuilder(gatewayUri(path))
+                                .timeout(Duration.ofSeconds(10)).GET().build(),
+                        HttpResponse.BodyHandlers.ofString());
+                assertEquals(200, spec.statusCode(), spec.body());
+                assertEquals(service, spec.headers().firstValue("X-Upstream").orElseThrow());
+                assertTrue(spec.body().contains("\"openapi\":\"3.1.0\""));
+            }
+        }
     }
 
     private URI gatewayUri(String path) {
