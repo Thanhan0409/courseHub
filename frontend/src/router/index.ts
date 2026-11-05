@@ -9,8 +9,9 @@ const router = createRouter({
   routes: [...authRoutes, ...studentRoutes, ...publicRoutes],
 })
 
-router.beforeEach((to) => {
-  const hasValidSession = useAuthStore().hasValidSession()
+router.beforeEach(async (to) => {
+  const auth = useAuthStore()
+  const hasValidSession = await auth.ensureValidSession()
 
   if (to.meta.requiresAuth && !hasValidSession) {
     return { name: 'auth', replace: true }
@@ -20,5 +21,19 @@ router.beforeEach((to) => {
     return { name: 'student-overview', replace: true }
   }
 })
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('coursehub:auth-session-expired', () => {
+    if (router.currentRoute.value.meta.requiresAuth) {
+      void router.replace({ name: 'auth' })
+    }
+  })
+
+  window.addEventListener('coursehub:auth-session-restored', () => {
+    if (router.currentRoute.value.name === 'auth') {
+      void router.replace({ name: 'student-overview' })
+    }
+  })
+}
 
 export default router

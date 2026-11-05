@@ -23,8 +23,10 @@ function isAuthSession(value: unknown): value is AuthSession {
   const session = value as Partial<AuthSession>
   return Boolean(
     typeof session.accessToken === 'string'
+    && typeof session.refreshToken === 'string'
     && typeof session.tokenType === 'string'
     && typeof session.expiresAt === 'number'
+    && typeof session.refreshExpiresAt === 'number'
     && session.account
     && typeof session.account.id === 'string'
     && typeof session.account.email === 'string'
@@ -40,7 +42,8 @@ function readValidSession(storage: Storage | null): AuthSession | null {
     if (!raw) return null
 
     const session: unknown = JSON.parse(raw)
-    return isAuthSession(session) && session.expiresAt > Date.now() ? session : null
+    // Keep an expired access token while its refresh token is still usable.
+    return isAuthSession(session) && session.refreshExpiresAt > Date.now() ? session : null
   } catch {
     return null
   }
@@ -60,22 +63,9 @@ export const sessionService = {
     const localSession = readValidSession(localStorage)
     if (localSession) return localSession
     removeStoredSession(localStorage)
-
-    // Migrate a valid session created by the former tab-scoped implementation.
-    const legacyStorage = getLegacySessionStorage()
-    const legacySession = readValidSession(legacyStorage)
-    if (!legacySession) {
-      removeStoredSession(legacyStorage)
-      return null
-    }
-
-    try {
-      localStorage?.setItem(SESSION_KEY, JSON.stringify(legacySession))
-    } catch {
-      // Keep using the legacy session in this tab if shared storage is unavailable.
-    }
-    removeStoredSession(legacyStorage)
-    return legacySession
+    // Earlier sessionStorage entries did not have refresh tokens and cannot be renewed.
+    removeStoredSession(getLegacySessionStorage())
+    return null
   },
 
   save(session: AuthSession) {

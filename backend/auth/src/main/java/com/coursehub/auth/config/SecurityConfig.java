@@ -34,11 +34,15 @@ public class SecurityConfig {
                 .matcher(HttpMethod.POST, "/api/auth/check-email");
         var login = PathPatternRequestMatcher.withDefaults()
                 .matcher(HttpMethod.POST, "/api/auth/login");
+        var refresh = PathPatternRequestMatcher.withDefaults()
+                .matcher(HttpMethod.POST, "/api/auth/refresh");
+        var logout = PathPatternRequestMatcher.withDefaults()
+                .matcher(HttpMethod.POST, "/api/auth/logout");
         var openApiDocs = PathPatternRequestMatcher.withDefaults()
                 .matcher(HttpMethod.GET, "/api/auth/v3/api-docs");
         return http
                 .authorizeHttpRequests(authorize -> authorize
-                        .requestMatchers(registration, checkEmail, login, openApiDocs).permitAll()
+                        .requestMatchers(registration, checkEmail, login, refresh, logout, openApiDocs).permitAll()
                         .anyRequest().authenticated())
                 // Bearer tokens are sent explicitly in a header; cookies do not authenticate requests.
                 .csrf(AbstractHttpConfigurer::disable)

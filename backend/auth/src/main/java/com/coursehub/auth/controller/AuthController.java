@@ -5,6 +5,7 @@ import com.coursehub.auth.dto.AuthResponse;
 import com.coursehub.auth.dto.CheckEmailRequest;
 import com.coursehub.auth.dto.CheckEmailResponse;
 import com.coursehub.auth.dto.LoginRequest;
+import com.coursehub.auth.dto.RefreshTokenRequest;
 import com.coursehub.auth.dto.RegisterRequest;
 import com.coursehub.auth.service.AuthService;
 import jakarta.validation.Valid;
@@ -42,6 +43,17 @@ public class AuthController {
     @PostMapping("/login")
     public AuthResponse login(@Valid @RequestBody LoginRequest request) {
         return authService.login(request);
+    }
+
+    @PostMapping("/refresh")
+    public AuthResponse refresh(@Valid @RequestBody RefreshTokenRequest request) {
+        return authService.refresh(request.refreshToken());
+    }
+
+    @PostMapping("/logout")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void logout(@Valid @RequestBody RefreshTokenRequest request) {
+        authService.logout(request.refreshToken());
     }
 
     @GetMapping("/me")
