@@ -20,8 +20,10 @@ export function toAuthSession(response: AuthResponseDto, receivedAt = Date.now()
 
   return {
     accessToken: response.accessToken,
+    refreshToken: response.refreshToken,
     tokenType: response.tokenType,
     expiresAt: receivedAt + response.expiresIn * 1000,
+    refreshExpiresAt: receivedAt + response.refreshTokenExpiresIn * 1000,
     account,
   }
 }

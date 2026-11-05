@@ -18,4 +18,13 @@ export const authService = {
     const response = await authApi.register(input)
     return toAuthSession(response)
   },
+
+  async refresh(refreshToken: string): Promise<AuthSession> {
+    const response = await authApi.refresh({ refreshToken })
+    return toAuthSession(response)
+  },
+
+  async logout(refreshToken: string): Promise<void> {
+    await authApi.logout({ refreshToken })
+  },
 }

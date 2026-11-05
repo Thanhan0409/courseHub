@@ -27,7 +27,7 @@ public class JwtService {
         this.clock = clock;
     }
 
-    public AuthResponse authenticate(Account account) {
+    public AuthResponse authenticate(Account account, String refreshToken, long refreshTokenExpiresIn) {
         var now = clock.instant();
         var claims = JwtClaimsSet.builder()
                 .issuer(JwtConfig.ISSUER)
@@ -39,6 +39,7 @@ public class JwtService {
         var header = JwsHeader.with(SignatureAlgorithm.RS256).build();
         var token = jwtEncoder.encode(JwtEncoderParameters.from(header, claims));
         var response = new AccountResponse(account.id(), account.email(), account.firstName(), account.lastName());
-        return new AuthResponse(token.getTokenValue(), "Bearer", TOKEN_LIFETIME.toSeconds(), response);
+        return new AuthResponse(token.getTokenValue(), refreshToken, "Bearer", TOKEN_LIFETIME.toSeconds(),
+                refreshTokenExpiresIn, response);
     }
 }

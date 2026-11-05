@@ -1,4 +1,10 @@
 package com.coursehub.auth.dto;
 
-public record AuthResponse(String accessToken, String tokenType, long expiresIn, AccountResponse account) {
+public record AuthResponse(
+        String accessToken,
+        String refreshToken,
+        String tokenType,
+        long expiresIn,
+        long refreshTokenExpiresIn,
+        AccountResponse account) {
 }

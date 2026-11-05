@@ -30,9 +30,15 @@ export interface AccountResponseDto {
 
 export interface AuthResponseDto {
   accessToken: string
+  refreshToken: string
   tokenType: string
   expiresIn: number
+  refreshTokenExpiresIn: number
   account: AccountResponseDto
+}
+
+export interface RefreshTokenRequestDto {
+  refreshToken: string
 }
 
 export interface ApiErrorDto {
