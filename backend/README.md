@@ -9,7 +9,7 @@ This project uses a microservices architecture with the following services:
 - **Enrollment Service** (Port 8085) - Course registration, enrollment status, and access checks for enrolled students.
 - **Payment Service** (Port 8086) - Payment processing, VNPay integration, payment webhooks, and a provider adapter for future gateways.
 - **Learning Service** (Port 8087) - Quiz questions and attempts, learning progress, and completion tracking.
-- **Q&A Service** (Port 8088) - Student questions and instructor answers; can add AI Q&A through a provider adapter.
+- **Q&A Service** (Port 8088) - Student questions and teacher answers; can add AI Q&A through a provider adapter.
 - **Live Class Service** (Port 8089) - Online class schedules and meeting links; can integrate Zoom or Google Meet APIs.
 - **Media Service** (Port 8090) - Upload handling and media metadata; integrates with Cloudinary for videos, documents, and thumbnails.
 - **Notification Service** (Port 8091) - Email notifications for enrollment, payment, course updates, and class schedules.
