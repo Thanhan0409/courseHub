@@ -1,11 +1,12 @@
 # CourseHub — Backend Architecture
 
-> **Analysis basis**: Full inspection of all Java source files, `pom.xml` files, `application.properties`, and test suites across `backend/api-gateway`, `backend/auth`, `backend/users`, and `backend/courses`.
+> **Analysis basis**: Full inspection of all Java source files, `pom.xml` files, `application.properties`, `db-migration/`, and test suites across `backend/db-migration`, `backend/api-gateway`, `backend/auth`, `backend/users`, and `backend/courses`.
 
-## 1. Backend Services Overview
+## 1. Backend Modules Overview
 
 | Module | Artifact | Default Port | Env Overrides | Status |
 | :--- | :--- | :--- | :--- | :--- |
+| `backend/db-migration` | `com.coursehub:db-migration` | N/A (CLI / Maven) | `SPRING_DATASOURCE_*` (via `backend/.env`) | **Implemented** (Flyway `12.4.0` Oracle migrations: `V1__init_coursehub_schema.sql`, `migrate.ps1`) |
 | `backend/api-gateway` | `com.coursehub:api-gateway` | `8000` | `GATEWAY_PORT`, `AUTH_PORT`, `USERS_PORT`, `COURSES_PORT`, `AUTH_SERVICE_URL`, `USERS_SERVICE_URL`, `COURSES_SERVICE_URL` | **Implemented** (routing, CORS, Swagger UI) |
 | `backend/auth` | `com.coursehub:auth` | `8081` | `AUTH_PORT`, `SPRING_DATASOURCE_*` (via `../.env`) | **Implemented (in-memory storage)** |
 | `backend/users` | `com.coursehub:users` | `8082` | `USERS_PORT`, `SPRING_DATASOURCE_*` (via `../.env`) | **Scaffold only** |
@@ -100,7 +101,7 @@
 - **Signing Keys**: Generated at startup via `KeyPairGenerator.getInstance("RSA")` (2048-bit) in `JwtConfig.java`. Restarting `auth` invalidates all existing access tokens (and wipes in-memory accounts and refresh tokens).
 - **JWT Claims** (`JwtService.java`): `iss` (`coursehub-auth`), `sub` (Account UUID), `iat`, `exp` (`iat + 15 minutes`), `jti` (random UUID). **No roles/authorities/permissions claims are currently issued.**
 - **Authorization**: Binary authenticated vs. `permitAll()` only. Public endpoints: `POST /api/auth/{register,check-email,login,refresh,logout}` and `GET /api/auth/v3/api-docs`. Everything else (including `/api/auth/me` and `/actuator/health`) requires a valid Bearer JWT. There is **no RBAC (`ROLE_STUDENT`, `ROLE_TEACHER`, `ROLE_ADMIN`) implemented yet**.
-- **Database Note**: Although `backend/auth/pom.xml` includes `spring-boot-starter-data-jpa` and `ojdbc11`, and `application.properties` imports `../.env` for Oracle datasource settings, **no code in `auth` interacts with the database yet**.
+- **Database Note**: Although `backend/auth/pom.xml` includes `spring-boot-starter-data-jpa` and `ojdbc11`, and `application.properties` imports `../.env` for Oracle datasource settings (with `spring.jpa.hibernate.ddl-auto=none` and `spring.jpa.open-in-view=false`), **no code in `auth` interacts with the database yet**.
 
 ---
 
@@ -108,7 +109,7 @@
 - **Package root**: `com.coursehub.users`
 - **Implemented files**:
   - `UsersApplication.java`: `@OpenAPIDefinition(servers = @Server(url = "/"))` + `@SpringBootApplication`.
-  - `application.properties`: `server.port=${USERS_PORT:8082}`, `springdoc.api-docs.path=/api/users/v3/api-docs`, Oracle datasource imported from `../.env`.
+  - `application.properties`: `server.port=${USERS_PORT:8082}`, `springdoc.api-docs.path=/api/users/v3/api-docs`, Oracle datasource imported from `../.env`, `spring.jpa.hibernate.ddl-auto=none`, `spring.jpa.open-in-view=false`.
   - `UsersApplicationTests.java`: Empty `contextLoads()` test.
 - **Missing**: Controllers, services, DTOs, entities, repositories, security/JWT validation.
 
@@ -118,6 +119,15 @@
 - **Package root**: `com.coursehub.courses`
 - **Implemented files**:
   - `CoursesApplication.java`: `@OpenAPIDefinition(servers = @Server(url = "/"))` + `@SpringBootApplication`.
-  - `application.properties`: `server.port=${COURSES_PORT:8083}`, `springdoc.api-docs.path=/api/courses/v3/api-docs`, Oracle datasource imported from `../.env`.
+  - `application.properties`: `server.port=${COURSES_PORT:8083}`, `springdoc.api-docs.path=/api/courses/v3/api-docs`, Oracle datasource imported from `../.env`, `spring.jpa.hibernate.ddl-auto=none`, `spring.jpa.open-in-view=false`.
   - `CoursesApplicationTests.java`: Empty `contextLoads()` test.
 - **Missing**: Controllers, services, DTOs, entities, repositories, security/JWT validation.
+
+---
+
+### 2.5 `backend/db-migration` (Centralized Flyway Module)
+- **Type**: Non-HTTP Maven module (`packaging: jar`, no Spring Boot main class) shared across all services using the `COURSEHUB` Oracle schema.
+- **Implemented files**:
+  - `pom.xml`: Configures `org.flywaydb:flyway-maven-plugin` (`12.4.0`) with `flyway-database-oracle` and `ojdbc11:23.26.4.0.0`, `validateMigrationNaming=true`, `baselineOnMigrate=false`, `cleanDisabled=true`.
+  - `src/main/resources/db/migration/V1__init_coursehub_schema.sql`: Initial Oracle migration creating 24 tables, PK/FK/UNIQUE/CHECK constraints, 25 FK indexes, and column comments.
+  - `migrate.ps1`: PowerShell helper supporting `migrate`, `info`, `validate`, `repair`, `baseline`; loads `backend/.env` (see `backend/.env.example`) and resolves Maven automatically from `PATH` or `~/.m2/wrapper/dists`.

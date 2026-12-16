@@ -1,68 +1,77 @@
 # CourseHub — Database Schema & Persistence Analysis
 
-> **Analysis basis**: Inspected all `pom.xml`, `application.properties`, Java source files, and repository file tree. No live database connection was queried.
+> **Analysis basis**: Inspected all `pom.xml`, `application.properties`, `backend/db-migration/`, `docs/database/coursehub.dbml`, `backend/CourseHubDB.sql`, `backend/.env.example`, and Java source files.
 
 ## 1. Database Configuration (Verified in Code)
 
 ### Target RDBMS: Oracle Database
-All three business backend modules (`auth`, `users`, `courses`) declare the same persistence stack in their Maven POMs and Spring properties:
+All three business backend modules (`auth`, `users`, `courses`) and the migration module (`db-migration`) target **Oracle Database**:
 
-- **Dependencies** (`backend/auth/pom.xml`, `backend/users/pom.xml`, `backend/courses/pom.xml`):
-  - `org.springframework.boot:spring-boot-starter-data-jpa` (Spring Boot `4.1.2`)
-  - `com.oracle.database.jdbc:ojdbc11:23.26.4.0.0` (`runtime` scope)
-- **Spring Datasource Configuration** (`backend/{auth,users,courses}/src/main/resources/application.properties`):
+- **Dependencies**:
+  - `org.springframework.boot:spring-boot-starter-data-jpa` (Spring Boot `4.1.2`, in `auth`, `users`, `courses`)
+  - `com.oracle.database.jdbc:ojdbc11:23.26.4.0.0` (`runtime` scope in `auth`, `users`, `courses`; plugin dependency in `db-migration`)
+  - `org.flywaydb:flyway-maven-plugin` + `org.flywaydb:flyway-database-oracle` (`12.4.0`, in `backend/db-migration/pom.xml`)
+- **Spring Datasource & Hibernate Configuration** (`backend/{auth,users,courses}/src/main/resources/application.properties`):
   ```properties
   spring.config.import=optional:file:../.env[.properties]
   spring.datasource.url=${SPRING_DATASOURCE_URL}
   spring.datasource.username=${SPRING_DATASOURCE_USERNAME}
   spring.datasource.password=${SPRING_DATASOURCE_PASSWORD}
   spring.datasource.driver-class-name=oracle.jdbc.OracleDriver
+  spring.jpa.hibernate.ddl-auto=none
+  spring.jpa.open-in-view=false
   ```
-- **Local Environment File (`backend/.env`)**:
-  - Present locally (gitignored via `.gitignore`) and defines the three keys: `SPRING_DATASOURCE_URL`, `SPRING_DATASOURCE_USERNAME`, `SPRING_DATASOURCE_PASSWORD` (values intentionally redacted).
-- **Documentation Discrepancy**:
-  - `backend/README.md` (lines 63–69) still references **PostgreSQL** (`jdbc:postgresql://localhost:5432/<database>`). Actual code and recent git history (`80087b4 [BE] CH-74: Init Oracle DB and schema COURSEHUB`) confirm the project uses **Oracle Database**.
-- **Hibernate / JPA DDL Properties**:
-  - **Not configured** in any `application.properties` (`spring.jpa.hibernate.ddl-auto`, `spring.jpa.show-sql`, `spring.jpa.properties.hibernate.dialect`, etc. are absent).
+- **Environment Files**:
+  - `backend/.env.example` documents the 3 required keys (`SPRING_DATASOURCE_URL`, `SPRING_DATASOURCE_USERNAME`, `SPRING_DATASOURCE_PASSWORD`).
+  - `backend/.env` is local and gitignored via `.gitignore` (values intentionally redacted).
+- **Schema Control**: Hibernate DDL auto-mutation is explicitly disabled (`spring.jpa.hibernate.ddl-auto=none`) so schema evolution is managed exclusively by Flyway in `backend/db-migration/`.
 
 ---
 
-## 2. Entities, Tables, Relationships, and Constraints
+## 2. Relational Schema, JPA Entities & Runtime Storage
 
-### JPA Entities & Relational Tables in Source Code
-- **Implemented in repository source**: **None (`0` JPA `@Entity` classes, `0` `@Table` mappings, `0` Spring Data `JpaRepository` interfaces).**
-- **Actual Oracle Database Schema (`COURSEHUB`)**: **Unknown / Unverified** from source code. Although git commit `80087b4` references initializing Oracle DB and schema `COURSEHUB`, no DDL scripts, schema exports, or entity definitions exist in the repository.
+### Relational Oracle Schema (24 Tables — Implemented in Flyway Migration)
+Defined as the authoritative migration in `backend/db-migration/src/main/resources/db/migration/V1__init_coursehub_schema.sql` (synced with ERD `docs/database/coursehub.dbml` and reference script `backend/CourseHubDB.sql`):
+
+| Domain Group | Tables (24 total) | Key Constraints & Relationships |
+| :--- | :--- | :--- |
+| **Accounts (1)** | `USER_ACCOUNT` | Identity PK `USER_ID`, unique `EMAIL`, `IS_ADMIN`/`IS_TEACHER` (`NUMBER(1)` `0/1`), `STATUS` (`ACTIVE`, `BANNED`). |
+| **Courses & Content (8)** | `CATEGORY`, `COURSE`, `COURSE_THUMBNAIL`, `COURSE_CATEGORY`, `CHAPTER`, `LESSON`, `LESSON_RESOURCE`, `COURSE_REVIEW` | `COURSE.TEACHER_ID` → `USER_ACCOUNT`; `COURSE_THUMBNAIL` shares PK `COURSE_ID` (1-1 with `COURSE`); `COURSE_CATEGORY` unique `(COURSE_ID, CATEGORY_ID)`; `COURSE.STATUS` (`DRAFT`, `PENDING`, `PUBLISHED`, `REJECTED`, `HIDDEN`); `COURSE_REVIEW` tracks `SUBMITTED_BY` / `REVIEWED_BY` (`PENDING`, `APPROVED`, `REJECTED`). |
+| **Orders, Payments & Enrollment (4)** | `COURSE_ORDER`, `PAYMENT`, `PAYMENT_EVENT`, `ENROLLMENT` | `COURSE_ORDER.ORDER_REFERENCE` unique, `AMOUNT` `NUMBER(14, 0)`, `CURRENCY` default `'VND'`, `STATUS` (`PENDING_PAYMENT`, `PAID`, `FAILED`, `CANCELED`, `REFUNDED_PARTIAL`, `REFUNDED_FULL`); `PAYMENT` unique `IDEMPOTENCY_KEY` & `MERCHANT_TXN_REF`; `PAYMENT_EVENT` unique `EVENT_FINGERPRINT` & `SIGNATURE_VALID` (`Y`/`N`); `ENROLLMENT` unique `(STUDENT_ID, COURSE_ID)`, nullable unique `ORDER_ID` with FK `ENROLLMENT(ORDER_ID)` → `COURSE_ORDER(ORDER_ID)` (supports free enrollments with `ORDER_ID IS NULL`). |
+| **Learning Progress (1)** | `LESSON_PROGRESS` | Unique `(ENROLLMENT_ID, LESSON_ID)`, `STATUS` (`IN_PROGRESS`, `COMPLETED`), `LAST_POSITION_SECONDS >= 0`. |
+| **Quizzes & Attempts (10)** | `QUIZ`, `QUESTION`, `QUESTION_OPTION`, `QUESTION_TEXT_ANSWER`, `QUESTION_NUMERIC_RULE`, `QUESTION_REORDER_ITEM`, `QUIZ_ATTEMPT`, `ATTEMPT_ANSWER`, `ATTEMPT_ANSWER_OPTION`, `ATTEMPT_REORDER_ITEM` | `QUESTION.QUESTION_TYPE` (`SINGLE_CHOICE`, `MULTIPLE_CHOICE`, `TEXT`, `REORDER`, `NUMERIC`); `QUESTION_NUMERIC_RULE` shares PK `QUESTION_ID` (1-1); `QUIZ_ATTEMPT` unique `(QUIZ_ID, STUDENT_ID, ATTEMPT_NUMBER)`; composite PKs and composite FKs `(ATTEMPT_ANSWER_ID, QUESTION_ID)` & `(OPTION_ID / REORDER_ITEM_ID, QUESTION_ID)` on `ATTEMPT_ANSWER_OPTION` and `ATTEMPT_REORDER_ITEM` guarantee selected options/items belong to the answered question. |
+
+**Oracle Compatibility & Engineering Conventions in `V1__init_coursehub_schema.sql`**:
+- Compatible across **Oracle 19c, 21c XE, and 23ai**: unquoted `UPPER_CASE` identifiers, `NUMBER(1)` with `CHECK (... IN (0, 1))` instead of 23ai-only `BOOLEAN`, `CHAR` length semantics (`VARCHAR2(... CHAR)`) for Vietnamese text, `GENERATED BY DEFAULT AS IDENTITY` on all 20 single-column non-shared PKs, explicit `CHECK` constraints on status/enum/non-negative columns, and 25 explicit FK indexes (`IX_*`) to prevent full-table scans and lock contention.
+
+### JPA Entities & Repositories in Java Source
+- **Implemented in Java source**: **None (`0` JPA `@Entity` classes, `0` `@Table` mappings, `0` Spring Data `JpaRepository` interfaces).**
+- **Missing schema tables for planned features**: No `REFRESH_TOKEN`, `QUESTION_THREAD`/`MESSAGE` (Q&A), `LIVE_SESSION`, `NOTIFICATION`, or `AUDIT_LOG` tables yet (to be added in future `V2__...` migrations when those features are implemented).
 
 ### Current Runtime Storage (In-Memory Only — `backend/auth`)
 The only domain data structures stored at runtime exist in `backend/auth` using thread-safe in-memory maps (wiped on process restart):
 
 1. **`Account` (`backend/auth/src/main/java/com/coursehub/auth/model/Account.java`)**
    - Stored in `InMemoryAccountRepository` (`ConcurrentMap<String, Account> accountsByEmail`, keyed by normalized lowercase email).
-   - Fields:
-     - `id: UUID` — Generated via `UUID.randomUUID()` on registration.
-     - `email: String` — Trimmed, lowercased (`Locale.ROOT`), max 254 chars; unique enforced atomically via `ConcurrentHashMap.putIfAbsent`.
-     - `firstName: String` — Trimmed, non-blank, max 100 chars.
-     - `lastName: String` — Trimmed, non-blank, max 100 chars.
-     - `passwordHash: String` — BCrypt hash produced by `BCryptPasswordEncoder` (default strength).
-   - Missing relative to planned platform features: `role` / `roles`, `status`, `createdAt`, `updatedAt`, `emailVerified` do **not** exist yet.
+   - Fields: `id: UUID`, `email: String`, `firstName: String`, `lastName: String`, `passwordHash: String`.
+   - Note: `Account.id` is currently a `UUID` in memory, whereas Oracle `USER_ACCOUNT.USER_ID` is `NUMBER` (to be reconciled when migrating `auth` to Oracle JPA).
 
 2. **`StoredToken` (`backend/auth/src/main/java/com/coursehub/auth/service/RefreshTokenService.java`)**
-   - Stored in `ConcurrentHashMap<String, StoredToken> tokens`, keyed by Base64URL-encoded SHA-256 digest of the raw 32-byte opaque refresh token.
-   - Fields:
-     - `accountId: UUID` — References `Account.id` (no foreign-key constraint; verified on refresh via `accountRepository.findById`).
-     - `expiresAt: Instant` — `now + 7 days`.
-   - Cleanup behavior: Expired entries are lazily purged via `tokens.entrySet().removeIf(...)` on `issue(...)`, and individual tokens are atomically removed on `consume(...)` or `revoke(...)`.
+   - Stored in `ConcurrentHashMap<String, StoredToken> tokens`, keyed by Base64URL-encoded SHA-256 digest of the raw 32-byte opaque refresh token (`accountId: UUID`, `expiresAt: Instant`).
 
 ### Frontend-Only Mock Domain Shapes (Not Persisted)
-- `frontend/src/models/course.ts` defines TypeScript interfaces (`Course`, `CourseSection`, `CourseLesson`, `EnrolledStudent`) used exclusively for mock Teacher Studio views (`frontend/src/data/mock-teacher-courses.ts`). **No corresponding backend tables or entities exist.**
+- `frontend/src/models/course.ts` (`Course`, `CourseSection`, `CourseLesson`, `EnrolledStudent`) and `frontend/src/models/quiz.ts` (`QuizItem`, `QuizSlide`, `QuizSettings`, `QuizLobbyPlayer`, `QuizAnswerRecord`) are used exclusively for mock preview views (`mock-teacher-courses.ts`, `mock-quizzes.ts`).
 
 ---
 
-## 3. Migration Files
+## 3. Migration Tooling & Workflow
 
-- **Migration tools (Flyway / Liquibase)**: **Not present** in any `pom.xml`.
-- **SQL migration scripts (`.sql`)**: **None** exist anywhere in the repository.
-- **Schema provisioning method**: **Unknown / Unverified** (appears to be provisioned outside this repository).
+- **Tool**: **Flyway `12.4.0`** (`flyway-maven-plugin` + `flyway-database-oracle`) configured centrally in `backend/db-migration/pom.xml`.
+- **Migration directory**: `backend/db-migration/src/main/resources/db/migration/`
+  - `V1__init_coursehub_schema.sql` — Verified applied on local Oracle `COURSEHUB` schema (`24` business tables + `flyway_schema_history`).
+- **Safety flags**: `validateMigrationNaming=true`, `baselineOnMigrate=false`, `cleanDisabled=true`.
+- **Execution helper**: `backend/db-migration/migrate.ps1` (`info`, `migrate`, `validate`, `repair`, `baseline`), reading `SPRING_DATASOURCE_*` from `backend/.env` or process environment variables.
+- **Evolution policy**: Already-applied versioned scripts must remain immutable; future schema updates must be added as new `V2__...sql`, `V3__...sql` migrations.
 
 ---
 
@@ -70,5 +79,5 @@ The only domain data structures stored at runtime exist in `backend/auth` using 
 
 - **Active access pattern (`backend/auth`)**: Interface-based Repository pattern (`AccountRepository` → `InMemoryAccountRepository`) with constructor injection into `AuthService`. `findByEmail` is $O(1)$ map lookup; `findById` is $O(n)$ stream scan over `accountsByEmail.values()`.
 - **Active access pattern (`backend/users`, `backend/courses`)**: None implemented yet.
-- **Shared Datasource Implication**: All three services (`auth`, `users`, `courses`) currently import the same `backend/.env` keys (`SPRING_DATASOURCE_URL`, `SPRING_DATASOURCE_USERNAME`, `SPRING_DATASOURCE_PASSWORD`). Whether each microservice will eventually use isolated Oracle schemas/users or share one `COURSEHUB` schema is **Unknown / Unverified**.
-- **Boot Requirement**: Because `spring-boot-starter-data-jpa` is on the classpath of `auth`, `users`, and `courses`, Spring Boot auto-configures a `DataSource` at startup (and in `@SpringBootTest`), so a reachable Oracle datasource configuration in `backend/.env` or environment variables is required to boot these services even though no queries execute yet.
+- **Shared Schema Architecture**: `db-migration`, `auth`, `users`, and `courses` all share the same `backend/.env` datasource configuration (`COURSEHUB` Oracle schema). Centralizing Flyway in `backend/db-migration/` avoids multi-service lock contention on `flyway_schema_history`.
+- **Boot Requirement**: Because `spring-boot-starter-data-jpa` is on the classpath of `auth`, `users`, and `courses`, Spring Boot auto-configures a `DataSource` at startup (and in `@SpringBootTest`), so a reachable Oracle datasource in `backend/.env` or environment variables is required to boot these services.
