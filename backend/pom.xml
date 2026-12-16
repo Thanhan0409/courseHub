@@ -10,6 +10,7 @@
     <packaging>pom</packaging>
 
     <modules>
+        <module>db-migration</module>
         <module>api-gateway</module>
         <module>auth</module>
         <module>users</module>

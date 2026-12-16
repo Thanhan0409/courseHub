@@ -60,15 +60,30 @@ If the Windows wrapper fails with `Cannot index into a null array`, use an insta
 .\api-gateway\mvnw.cmd -f api-gateway/pom.xml test
 ```
 
-Users and Courses require a reachable PostgreSQL database and datasource configuration. Before starting either service, set these variables in its own terminal using your database's actual URL and credentials:
+### Oracle Database & Flyway migrations
 
-```powershell
-$env:SPRING_DATASOURCE_URL = 'jdbc:postgresql://localhost:5432/<database>'
-$env:SPRING_DATASOURCE_USERNAME = '<username>'
-$env:SPRING_DATASOURCE_PASSWORD = '<password>'
+Auth, Users, and Courses require a reachable Oracle Database and datasource configuration. Copy `backend/.env.example` to `backend/.env` and set your Oracle connection values (or export them in the terminal):
+
+```properties
+SPRING_DATASOURCE_URL=jdbc:oracle:thin:@//localhost:1521/FREEPDB1
+SPRING_DATASOURCE_USERNAME=COURSEHUB
+SPRING_DATASOURCE_PASSWORD=<password>
 ```
 
-Database provisioning and schema configuration are separate from port/routing setup. Without datasource settings, Users and Courses cannot start successfully. Full-module context tests also require working datasource settings.
+Schema migrations are managed centrally in `backend/db-migration/` using **Flyway** (`V1__init_coursehub_schema.sql` creates all 24 CourseHub tables). From the `backend` directory in PowerShell:
+
+```powershell
+# Inspect migration status against Oracle
+.\db-migration\migrate.ps1 info
+
+# Apply pending migrations
+.\db-migration\migrate.ps1 migrate
+
+# Validate applied migration checksums
+.\db-migration\migrate.ps1 validate
+```
+
+Never edit an already-applied versioned migration file (such as `V1__init_coursehub_schema.sql`). For future schema changes, add a new versioned file under `backend/db-migration/src/main/resources/db/migration/` (for example, `V2__add_refresh_token_table.sql`). Backend services use `spring.jpa.hibernate.ddl-auto=none` so Hibernate never mutates the schema automatically. Full-module context tests also require working datasource settings.
 
 ### Start the services
 

@@ -36,7 +36,7 @@ Table COURSE_THUMBNAIL {
 
 Table CHAPTER {
   chapter_id number [pk]
-  chapter_name varchar2(30) [not null]
+  chapter_name varchar2(200) [not null]
   course_id number [not null]
 }
 
@@ -49,8 +49,8 @@ Table LESSON {
 
 Table CATEGORY {
   category_id number [pk]
-  name varchar2(30) [not null]
-  description varchar2(100)
+  name varchar2(100) [not null]
+  description varchar2(500)
 }
 
 Table COURSE_CATEGORY {
@@ -88,7 +88,7 @@ Table COURSE_ORDER {
 
   amount number [not null]
   currency varchar2(3) [not null, default: 'VND']
-  status varchar2(30) [not null, note: 'PENDING_PAYMENT, PAID, CANCELED, REFUNDED_PARTIAL, REFUNDED_FULL']
+  status varchar2(30) [not null, note: 'PENDING_PAYMENT, PAID, FAILED, CANCELED, REFUNDED_PARTIAL, REFUNDED_FULL']
 
   created_at timestamp [not null]
   updated_at timestamp
@@ -295,7 +295,7 @@ Ref: COURSE_ORDER.order_id < PAYMENT.order_id
 Ref: PAYMENT.payment_id < PAYMENT_EVENT.payment_id
 Ref: USER_ACCOUNT.user_id < ENROLLMENT.student_id
 Ref: COURSE.course_id < ENROLLMENT.course_id
-Ref: ENROLLMENT.order_id -? COURSE_ORDER.order_id
+Ref: ENROLLMENT.order_id >? COURSE_ORDER.order_id // FK nằm trên ENROLLMENT.order_id (unique, nullable cho khóa miễn phí)
 Ref: ENROLLMENT.enrollment_id < LESSON_PROGRESS.enrollment_id
 Ref: LESSON.lesson_id < LESSON_PROGRESS.lesson_id
 Ref: COURSE.course_id < COURSE_REVIEW.course_id
