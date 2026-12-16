@@ -27,7 +27,10 @@ async function signOut() {
         <p class="eyebrow"><Sparkles :size="14" /> KHÔNG NGỪNG TIẾN BỘ</p>
         <h1>Chào mừng, {{ auth.account?.firstName || 'bạn' }}!</h1>
         <p>Tài khoản CourseHub của bạn đã sẵn sàng. Hãy bắt đầu khám phá hành trình học tập của mình.</p>
-        <button class="primary-button" type="button" @click="router.push('/')">Về trang chủ CourseHub <ArrowRight :size="16" /></button>
+        <div style="display:flex;flex-wrap:wrap;gap:10px">
+          <button class="primary-button" type="button" @click="router.push('/quiz')">Khám phá &amp; Chơi Quiz <ArrowRight :size="16" /></button>
+          <button class="secondary-button" style="margin-top:23px" type="button" @click="router.push('/')">Về trang chủ CourseHub</button>
+        </div>
       </div>
       <div class="welcome-art" aria-hidden="true"><BookOpen :size="82" /><span class="art-spark"><Sparkles :size="24" /></span></div>
     </section>

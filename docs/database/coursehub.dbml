@@ -1,0 +1,326 @@
+Table USER_ACCOUNT {
+  user_id number [pk]
+  first_name varchar2(100) [not null]
+  last_name varchar2(100) [not null]
+  email varchar2(254) [not null, unique]
+  password_hash varchar2(255) [not null]
+
+  is_admin boolean [not null, default: false]
+  is_teacher boolean [not null, default: false]
+
+  status varchar2(20) [not null, note: 'ACTIVE, BANNED']
+  created_at timestamp [not null]
+  updated_at timestamp
+}
+
+Table COURSE {
+  course_id number [pk]
+  course_name varchar2(200) [not null]
+  description clob
+  price number [not null]
+  status varchar2(20) [not null, note: 'DRAFT, PENDING, PUBLISHED, REJECTED, HIDDEN']
+  created_date timestamp [not null]
+  updated_date timestamp
+  teacher_id number [not null]
+}
+
+Table COURSE_THUMBNAIL {
+  course_id number [pk] // Khóa học có thumbnail này.
+  provider varchar2(30) [not null, note: 'CLOUDINARY hoặc EXTERNAL']
+  provider_asset_id varchar2(255)
+  provider_public_id varchar2(255)
+  source_url varchar2(2000)
+  file_format varchar2(30)
+  file_size_bytes number
+}
+
+Table CHAPTER {
+  chapter_id number [pk]
+  chapter_name varchar2(30) [not null]
+  course_id number [not null]
+}
+
+Table LESSON {
+  lesson_id number [pk]
+  chapter_id number [not null]
+  lesson_name varchar2(200) [not null]
+  display_order number [not null]
+}
+
+Table CATEGORY {
+  category_id number [pk]
+  name varchar2(30) [not null]
+  description varchar2(100)
+}
+
+Table COURSE_CATEGORY {
+  course_category_id number [pk]
+  course_id number [not null]
+  category_id number [not null]
+
+  indexes {
+    (course_id, category_id) [unique]
+  }
+}
+
+Table LESSON_RESOURCE {
+  lesson_resource_id number [pk]
+  lesson_id number [not null]
+
+  media_kind varchar2(20) [not null, note: 'VIDEO hoặc DOCUMENT']
+  provider varchar2(30) [not null, note: 'CLOUDINARY, YOUTUBE hoặc EXTERNAL']
+
+  provider_asset_id varchar2(255)
+  provider_public_id varchar2(255)
+  source_url varchar2(2000)
+
+  file_name varchar2(255)
+  file_format varchar2(30)
+  file_size_bytes number
+}
+
+Table COURSE_ORDER {
+  order_id number [pk]
+  order_reference varchar2(100) [not null, unique] // Mã đơn nội bộ của CourseHub.
+  
+  student_id number [not null]
+  course_id number [not null]
+
+  amount number [not null]
+  currency varchar2(3) [not null, default: 'VND']
+  status varchar2(30) [not null, note: 'PENDING_PAYMENT, PAID, CANCELED, REFUNDED_PARTIAL, REFUNDED_FULL']
+
+  created_at timestamp [not null]
+  updated_at timestamp
+  expires_at timestamp
+}
+
+Table PAYMENT {
+  payment_id number [pk]
+  order_id number [not null]
+
+  provider varchar2(20) [not null, note: 'VNPAY']
+  idempotency_key varchar2(100) [not null, unique] //Nhận diện request lặp
+  merchant_txn_ref varchar2(100) [not null, unique] //Mã tham chiếu riêng của lần thanh toán gửi sang cổng thanh toán.
+  provider_transaction_no varchar2(30) //Mã giao dịch do cổng thanh toán trả về
+
+  status varchar2(20) [not null, note: 'PENDING, SUCCEEDED, FAILED, CANCELED, EXPIRED']
+
+  created_at timestamp [not null]
+  updated_at timestamp
+  paid_at timestamp
+}
+
+Table PAYMENT_EVENT {
+  payment_event_id number [pk]
+  payment_id number [not null] // Lần thanh toán mà callback liên quan.
+
+  event_fingerprint varchar2(128) [not null, unique] // Dấu nhận diện do backend tạo để nhận ra callback bị gửi lặp.
+  reported_amount number // Số tiền callback báo về, chuẩn hóa về VND để đối chiếu với đơn hàng.
+  provider_response_code varchar2(10) // Mã phản hồi VNPay.
+  provider_transaction_status varchar2(10) // Trạng thái giao dịch VNPay.
+
+  signature_valid char(1) [not null, note: 'Y hoặc N']
+  processing_status varchar2(20) [not null, note: 'RECEIVED, PROCESSED, REJECTED, ERROR']
+
+  received_at timestamp [not null]
+  processed_at timestamp
+}
+
+Table ENROLLMENT {
+  enrollment_id number [pk]
+  student_id number [not null]
+  course_id number [not null] 
+  order_id number [unique] // Đơn hàng đã thanh toán; để trống nếu ghi danh khóa miễn phí.
+  status varchar2(20) [not null, note: 'ACTIVE, REVOKED'] // Quyền học hiện tại.
+  enrolled_at timestamp [not null]
+  expires_at timestamp
+
+  indexes {
+    (student_id, course_id) [unique] // Không tạo ghi danh trùng cho cùng học viên và khóa học.
+  }
+}
+
+Table LESSON_PROGRESS {
+  lesson_progress_id number [pk]
+  enrollment_id number [not null] // Lượt ghi danh của học viên.
+  lesson_id number [not null] // Bài học đang theo dõi.
+
+  status varchar2(20) [not null, note: 'IN_PROGRESS, COMPLETED']
+  last_position_seconds number // Vị trí xem gần nhất nếu bài có video.
+  started_at timestamp
+  completed_at timestamp
+  updated_at timestamp [not null]
+
+  indexes {
+    (enrollment_id, lesson_id) [unique] // Mỗi lượt ghi danh chỉ có một bản ghi tiến độ cho mỗi bài.
+  }
+}
+
+Table COURSE_REVIEW {
+  course_review_id number [pk]
+  course_id number [not null] // Khóa học được gửi kiểm duyệt.
+  submitted_by number [not null] // Giảng viên gửi lần này.
+  reviewed_by number // Admin xử lý; để trống khi còn chờ.
+
+  review_status varchar2(20) [not null, note: 'PENDING, APPROVED, REJECTED']
+  submitted_at timestamp [not null]
+  reviewed_at timestamp
+  review_note varchar2(1000) // Lý do từ chối hoặc ghi chú của admin.
+}
+
+Table QUIZ {
+  quiz_id number [pk]
+  created_by number [not null]
+  course_id number // Có thể gắn với bài kiểm tra cấp khóa học.
+  lesson_id number // Có thể gắn với quiz trong một bài học.
+  title varchar2(200) [not null]
+  description clob
+  status varchar2(20) [not null, note: 'DRAFT, PUBLISHED, ARCHIVED']
+  max_attempts number // Để trống nếu chưa giới hạn số lần làm.
+  created_at timestamp [not null]
+  updated_at timestamp
+}
+
+Table QUESTION {
+  question_id number [pk]
+  quiz_id number [not null]
+  question_type varchar2(30) [not null, note: 'SINGLE_CHOICE, MULTIPLE_CHOICE, TEXT, REORDER, NUMERIC']
+  question_text clob [not null]
+  explanation clob [not null] // Hiển thị sau khi học sinh nộp bài.
+}
+
+Table QUESTION_OPTION {
+  option_id number [pk]
+  question_id number [not null]
+  option_text clob [not null]
+  is_correct boolean [not null]
+  display_order number [not null]
+
+  indexes {
+    (question_id, display_order) [unique]
+    (option_id, question_id) [unique]
+  }
+}
+
+Table QUESTION_TEXT_ANSWER {
+  text_answer_id number [pk]
+  question_id number [not null]
+  accepted_answer clob [not null] // Một cách trả lời text được chấp nhận.
+}
+
+Table QUESTION_NUMERIC_RULE {
+  question_id number [pk]
+  correct_value number [not null]
+  tolerance number [not null] // Khoảng sai số cho phép.
+}
+
+Table QUESTION_REORDER_ITEM {
+  reorder_item_id number [pk]
+  question_id number [not null]
+  item_text clob [not null]
+  correct_position number [not null]
+
+  indexes {
+    (reorder_item_id, question_id) [unique]
+    (question_id, correct_position) [unique]
+  }
+}
+
+Table QUIZ_ATTEMPT {
+  attempt_id number [pk]
+  quiz_id number [not null]
+  student_id number [not null]
+  attempt_number number [not null]
+  status varchar2(20) [not null, note: 'IN_PROGRESS, SUBMITTED, EXPIRED, ABANDONED']
+  started_at timestamp [not null]
+  last_activity_at timestamp
+  expires_at timestamp
+  submitted_at timestamp
+  correct_count number
+  score number
+
+  indexes {
+    (quiz_id, student_id, attempt_number) [unique]
+  }
+}
+
+Table ATTEMPT_ANSWER {
+  attempt_answer_id number [pk]
+  attempt_id number [not null]
+  question_id number [not null]
+  response_text clob // Câu trả lời text nếu câu hỏi là TEXT.
+  response_number number // Câu trả lời số nếu câu hỏi là NUMERIC.
+  is_correct boolean // Để trống cho đến khi chấm bài.
+  answered_at timestamp
+
+  indexes {
+    (attempt_id, question_id) [unique]
+    (attempt_answer_id, question_id) [unique]
+  }
+}
+
+Table ATTEMPT_ANSWER_OPTION {
+  attempt_answer_id number [not null]
+  question_id number [not null]
+  option_id number [not null]
+
+  indexes {
+    (attempt_answer_id, option_id) [pk]
+  }
+}
+
+Table ATTEMPT_REORDER_ITEM {
+  attempt_answer_id number [not null]
+  question_id number [not null]
+  reorder_item_id number [not null]
+  selected_position number [not null]
+
+  indexes {
+    (attempt_answer_id, reorder_item_id) [pk]
+    (attempt_answer_id, selected_position) [unique]
+  }
+}
+
+Ref: USER_ACCOUNT.user_id < COURSE.teacher_id
+Ref: COURSE.course_id < CHAPTER.course_id
+Ref: COURSE.course_id - COURSE_THUMBNAIL.course_id
+Ref: CHAPTER.chapter_id < LESSON.chapter_id
+Ref: COURSE.course_id < COURSE_CATEGORY.course_id
+Ref: CATEGORY.category_id < COURSE_CATEGORY.category_id
+Ref: LESSON.lesson_id < LESSON_RESOURCE.lesson_id
+Ref: USER_ACCOUNT.user_id < COURSE_ORDER.student_id
+Ref: COURSE.course_id < COURSE_ORDER.course_id
+Ref: COURSE_ORDER.order_id < PAYMENT.order_id
+Ref: PAYMENT.payment_id < PAYMENT_EVENT.payment_id
+Ref: USER_ACCOUNT.user_id < ENROLLMENT.student_id
+Ref: COURSE.course_id < ENROLLMENT.course_id
+Ref: ENROLLMENT.order_id -? COURSE_ORDER.order_id
+Ref: ENROLLMENT.enrollment_id < LESSON_PROGRESS.enrollment_id
+Ref: LESSON.lesson_id < LESSON_PROGRESS.lesson_id
+Ref: COURSE.course_id < COURSE_REVIEW.course_id
+Ref: USER_ACCOUNT.user_id < COURSE_REVIEW.submitted_by
+Ref: COURSE_REVIEW.reviewed_by >? USER_ACCOUNT.user_id
+
+Ref: USER_ACCOUNT.user_id < QUIZ.created_by
+Ref: QUIZ.course_id >? COURSE.course_id
+Ref: QUIZ.lesson_id >? LESSON.lesson_id
+
+Ref: QUIZ.quiz_id < QUESTION.quiz_id
+Ref: QUESTION.question_id < QUESTION_OPTION.question_id
+Ref: QUESTION.question_id < QUESTION_TEXT_ANSWER.question_id
+Ref: QUESTION.question_id - QUESTION_NUMERIC_RULE.question_id
+Ref: QUESTION.question_id < QUESTION_REORDER_ITEM.question_id
+
+Ref: QUIZ.quiz_id < QUIZ_ATTEMPT.quiz_id
+Ref: USER_ACCOUNT.user_id < QUIZ_ATTEMPT.student_id
+Ref: QUIZ_ATTEMPT.attempt_id < ATTEMPT_ANSWER.attempt_id
+Ref: QUESTION.question_id < ATTEMPT_ANSWER.question_id
+Ref: ATTEMPT_ANSWER.attempt_answer_id < ATTEMPT_ANSWER_OPTION.attempt_answer_id
+Ref: QUESTION_OPTION.option_id < ATTEMPT_ANSWER_OPTION.option_id
+Ref: ATTEMPT_ANSWER.attempt_answer_id < ATTEMPT_REORDER_ITEM.attempt_answer_id
+Ref: QUESTION_REORDER_ITEM.reorder_item_id < ATTEMPT_REORDER_ITEM.reorder_item_id
+Ref: ATTEMPT_ANSWER.(attempt_answer_id, question_id) < ATTEMPT_ANSWER_OPTION.(attempt_answer_id, question_id)
+Ref: QUESTION_OPTION.(option_id, question_id) < ATTEMPT_ANSWER_OPTION.(option_id, question_id)
+Ref: ATTEMPT_ANSWER.(attempt_answer_id, question_id) < ATTEMPT_REORDER_ITEM.(attempt_answer_id, question_id)
+Ref: QUESTION_REORDER_ITEM.(reorder_item_id, question_id) < ATTEMPT_REORDER_ITEM.(reorder_item_id, question_id)
