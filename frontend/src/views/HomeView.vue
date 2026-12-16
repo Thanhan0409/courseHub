@@ -10,7 +10,13 @@ const counter = useCounterStore()
     <p class="eyebrow">CÙNG NHAU HỌC HỎI</p>
     <h1>CourseHub</h1>
     <p>Nền tảng khóa học trực tuyến.</p>
-    <RouterLink to="/auth">Đăng nhập hoặc tạo tài khoản</RouterLink>
+    <div style="display:flex;gap:12px;justify-content:center;flex-wrap:wrap;margin:14px 0">
+      <RouterLink to="/auth">Đăng nhập hoặc tạo tài khoản</RouterLink>
+      <span>·</span>
+      <RouterLink to="/quiz">Khám phá &amp; Tạo Quiz</RouterLink>
+      <span>·</span>
+      <RouterLink to="/teacher/courses">Teacher Studio</RouterLink>
+    </div>
     <button type="button" @click="counter.increment()">
       Số lần nhấn: {{ counter.count }}
     </button>

@@ -1,0 +1,283 @@
+/* CourseHub Quiz — Shared visual system inspired by quiz.com + Figma screens */
+
+.quiz-app {
+  --q-cream: #fffdf4;
+  --q-warm-white: #fffae6;
+  --q-surface-muted: #e5e3dc;
+  --q-petrol-darkest: #031d21;
+  --q-petrol-darker: #133338;
+  --q-petrol-dark: #19444a;
+  --q-petrol-panel: #163c41;
+  --q-petrol: #23616a;
+  --q-petrol-light: #308490;
+  --q-cyan: #00afc6;
+  --q-cyan-bright: #6feeff;
+  --q-emerald: #00a76d;
+  --q-emerald-dark: #008657;
+  --q-lime: #c6ea84;
+  --q-mint: #abfdd7;
+  --q-amber: #ffc679;
+  --q-coral: #ffa7a0;
+  --q-pink-soft: #ff94ab;
+  --q-pink: #ff6790;
+  --q-crimson: #d5456c;
+  --q-media-purple: #584c68;
+  --q-media-purple-btn: #88618a;
+  --q-theme-purple: #47425d;
+  --q-theme-wine: #72454e;
+  --q-theme-slate: #224867;
+  --q-correct: #3d8f00;
+
+  font-family: 'Nunito', ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif;
+  min-height: 100vh;
+}
+
+.quiz-app button,
+.quiz-app input,
+.quiz-app select,
+.quiz-app textarea {
+  font-family: inherit;
+}
+
+.quiz-light-bg {
+  background-color: var(--q-cream);
+  color: #102a2e;
+}
+
+.quiz-dark-bg {
+  background-color: var(--q-petrol-dark);
+  color: var(--q-warm-white);
+}
+
+/* Signature 3D tactile pill button (quiz.com black border + darkened bottom lip) */
+.q-btn-3d {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 10px 26px;
+  border-radius: 999px;
+  border: 3px solid #0b1618;
+  font-weight: 900;
+  font-size: 15px;
+  line-height: 1.2;
+  letter-spacing: -0.01em;
+  text-decoration: none;
+  cursor: pointer;
+  box-shadow: 0 4px 0 #0b1618;
+  transition: transform 0.1s ease, box-shadow 0.1s ease, filter 0.15s ease;
+  user-select: none;
+}
+
+.q-btn-3d:hover:not(:disabled) {
+  filter: brightness(1.04);
+}
+
+.q-btn-3d:active:not(:disabled) {
+  transform: translateY(3px);
+  box-shadow: 0 1px 0 #0b1618;
+}
+
+.q-btn-3d:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.q-btn-emerald {
+  background: var(--q-emerald);
+  color: #fff;
+}
+
+.q-btn-cyan {
+  background: var(--q-cyan-bright);
+  color: #0b1618;
+}
+
+.q-btn-lime {
+  background: var(--q-lime);
+  color: #0b1618;
+}
+
+.q-btn-cream {
+  background: var(--q-warm-white);
+  color: #0b1618;
+}
+
+.q-btn-amber {
+  background: var(--q-amber);
+  color: #0b1618;
+}
+
+.q-btn-pink {
+  background: var(--q-pink-soft);
+  color: #0b1618;
+}
+
+/* Flat tactile editor buttons matching Figma screenshots */
+.q-editor-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 8px 18px;
+  border: 0;
+  border-radius: 8px;
+  font-weight: 800;
+  font-size: 14px;
+  cursor: pointer;
+  transition: filter 0.14s ease, transform 0.1s ease, background-color 0.14s ease;
+}
+
+.q-editor-btn:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+.q-editor-btn-done {
+  background: #00b4cc;
+  color: #ffffff;
+  box-shadow: 0 3px 0 #008294;
+}
+
+.q-editor-btn-done:hover:not(:disabled) {
+  background: #0ec5de;
+}
+
+.q-editor-btn-preview {
+  background: rgba(255, 255, 255, 0.08);
+  color: #d6eaed;
+}
+
+.q-editor-btn-preview:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.15);
+  color: #ffffff;
+}
+
+.q-editor-btn-preview:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* Outlined display heading for live play mode */
+.q-play-stroke {
+  color: #fffae6;
+  text-shadow:
+    -2px -2px 0 #0b1618,
+    2px -2px 0 #0b1618,
+    -2px 2px 0 #0b1618,
+    2px 2px 0 #0b1618,
+    0 4px 0 rgba(0, 0, 0, 0.45);
+}
+
+/* Candy-striped countdown bar */
+.q-timer-track {
+  position: relative;
+  height: 26px;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.35);
+  border: 3px solid #0b1618;
+  overflow: hidden;
+}
+
+.q-timer-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: repeating-linear-gradient(
+    -45deg,
+    #00afc6,
+    #00afc6 12px,
+    #6feeff 12px,
+    #6feeff 24px
+  );
+  transition: width 0.18s linear;
+}
+
+.q-timer-fill.warning {
+  background: repeating-linear-gradient(
+    -45deg,
+    #d5456c,
+    #d5456c 12px,
+    #ff94ab 12px,
+    #ff94ab 24px
+  );
+}
+
+/* Floating subtle pattern backdrop */
+.q-pattern-bg {
+  background-image:
+    radial-gradient(circle at 12% 18%, rgba(255, 250, 230, 0.05) 0 28px, transparent 29px),
+    radial-gradient(circle at 86% 24%, rgba(111, 238, 255, 0.05) 0 36px, transparent 37px),
+    radial-gradient(circle at 22% 82%, rgba(198, 234, 132, 0.04) 0 32px, transparent 33px),
+    radial-gradient(circle at 78% 76%, rgba(255, 148, 171, 0.05) 0 26px, transparent 27px);
+}
+
+/* Answer pastel palette for Play mode */
+.q-answer-pill {
+  position: relative;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 20px;
+  border-radius: 999px;
+  border: 3px solid #0b1618;
+  box-shadow: 0 4px 0 #0b1618;
+  color: #0b1618;
+  font-weight: 900;
+  font-size: 16px;
+  text-align: left;
+  cursor: pointer;
+  transition: transform 0.1s ease, box-shadow 0.1s ease, opacity 0.2s ease, filter 0.15s ease;
+}
+
+.q-answer-pill:hover:not(:disabled) {
+  filter: brightness(1.03);
+  transform: translateY(-1px);
+}
+
+.q-answer-pill:active:not(:disabled) {
+  transform: translateY(3px);
+  box-shadow: 0 1px 0 #0b1618;
+}
+
+.q-answer-pill.color-0 { background: var(--q-mint); }
+.q-answer-pill.color-1 { background: var(--q-lime); }
+.q-answer-pill.color-2 { background: var(--q-amber); }
+.q-answer-pill.color-3 { background: var(--q-coral); }
+
+.q-answer-pill.dimmed {
+  opacity: 0.36;
+}
+
+.q-answer-pill.selected {
+  box-shadow: 0 0 0 4px #ffffff, 0 4px 0 #0b1618;
+}
+
+.q-answer-pill.correct-reveal {
+  box-shadow: 0 0 0 4px #c6ea84, 0 4px 0 #0b1618;
+}
+
+/* Dark modal overlay */
+.q-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1050;
+  background: rgba(3, 18, 20, 0.78);
+  backdrop-filter: blur(3px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+}
+
+.q-modal-card {
+  width: min(100%, 580px);
+  max-height: 90vh;
+  overflow-y: auto;
+  border-radius: 18px;
+  background: #174349;
+  color: var(--q-warm-white);
+  border: 2px solid rgba(255, 255, 255, 0.1);
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.5);
+}

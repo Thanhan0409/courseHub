@@ -2,12 +2,13 @@ import { createRouter, createWebHistory } from 'vue-router'
 import { useAuthStore } from '../stores/auth'
 import { authRoutes } from './auth-router'
 import { publicRoutes } from './public-router'
+import { quizRoutes } from './quiz-router'
 import { studentRoutes } from './student-router'
 import { teacherRoutes } from './teacher-router'
 
 const router = createRouter({
   history: createWebHistory(import.meta.env.BASE_URL),
-  routes: [...authRoutes, ...studentRoutes, ...teacherRoutes, ...publicRoutes],
+  routes: [...authRoutes, ...studentRoutes, ...teacherRoutes, ...quizRoutes, ...publicRoutes],
 })
 
 router.beforeEach(async (to) => {
