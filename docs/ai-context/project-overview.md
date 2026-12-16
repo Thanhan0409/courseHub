@@ -6,8 +6,7 @@
 
 CourseHub is an online course platform (Vietnamese UI: *"Nền tảng khóa học trực tuyến"*) structured as a monorepo with a Spring Boot microservices backend and a Vue 3 TypeScript Single Page Application (SPA) frontend.
 
-- Evidence: `frontend/src/views/HomeView.vue`, `frontend/index.html`, `backend/README.md`, `frontend/README.md`.
-- Note: The repository root `README.md` is currently empty (`README.md`, 0 bytes).
+- Evidence: `README.md`, `frontend/src/views/HomeView.vue`, `frontend/index.html`, `backend/README.md`, `frontend/README.md`.
 
 ## 2. Technology Stack and Verified Versions
 
@@ -23,7 +22,8 @@ Verified from `backend/pom.xml`, `backend/api-gateway/pom.xml`, `backend/auth/po
 | API Documentation | SpringDoc OpenAPI (`springdoc-openapi-starter-webmvc-ui` on gateway; `springdoc-openapi-starter-webmvc-api` on services) | `3.2.0` | `backend/*/pom.xml` |
 | Security / JWT | `spring-boot-starter-security-oauth2-resource-server` (Nimbus JOSE/JWT + Spring Security) | Managed by Spring Boot `4.1.2` | `backend/auth/pom.xml` |
 | Persistence ORM | `spring-boot-starter-data-jpa` (dependency declared; no entities/repositories implemented yet) | Managed by Spring Boot `4.1.2` | `backend/auth/pom.xml`, `backend/users/pom.xml`, `backend/courses/pom.xml` |
-| Database Driver | Oracle JDBC (`com.oracle.database.jdbc:ojdbc11`) | `23.26.4.0.0` | `backend/auth/pom.xml`, `backend/users/pom.xml`, `backend/courses/pom.xml` |
+| Database Driver | Oracle JDBC (`com.oracle.database.jdbc:ojdbc11`) | `23.26.4.0.0` | `backend/auth/pom.xml`, `backend/users/pom.xml`, `backend/courses/pom.xml`, `backend/db-migration/pom.xml` |
+| Database Migrations | Flyway (`flyway-maven-plugin` + `flyway-database-oracle`) | `12.4.0` (managed by Spring Boot `4.1.2`) | `backend/db-migration/pom.xml`, `backend/db-migration/src/main/resources/db/migration/V1__init_coursehub_schema.sql` |
 | Validation | `spring-boot-starter-validation` (Jakarta Bean Validation) | Managed by Spring Boot `4.1.2` | `backend/auth/pom.xml`, `backend/users/pom.xml`, `backend/courses/pom.xml` |
 | Observability | `spring-boot-starter-actuator` | Managed by Spring Boot `4.1.2` | All 4 service `pom.xml` files |
 | JSON Serialization | Jackson 3 (`tools.jackson.databind.json.JsonMapper`) | Managed by Spring Boot `4.1.2` | `backend/auth/src/main/java/com/coursehub/auth/config/SecurityConfig.java` |
@@ -47,11 +47,13 @@ Verified from `frontend/package.json` and `frontend/README.md`:
 ### Repository Top-Level Modules
 | Path | Responsibility | Status |
 | :--- | :--- | :--- |
+| `backend/db-migration/` | Centralized Flyway migration module (`V1__init_coursehub_schema.sql` for 24 Oracle tables) + PowerShell helper `migrate.ps1`. | **Implemented** — Flyway `12.4.0` + `ojdbc11`, applied & verified on Oracle `COURSEHUB` schema |
 | `backend/api-gateway/` | HTTP entry point (port `8000`), path-based reverse proxy to backend services, CORS filter, aggregated Swagger UI (`/api/docs`). | **Implemented** (routing, CORS, Swagger aggregation; no JWT validation yet) |
-| `backend/auth/` | Email-first authentication, registration, login, RS256 JWT access tokens, opaque refresh token rotation, logout, `/me` profile lookup (port `8081`). | **Implemented (in-memory)** — Oracle JDBC/JPA dependency wired, but persistence uses `ConcurrentHashMap` |
-| `backend/users/` | Intended for user profiles, account status, and admin user management (port `8082`). | **Scaffold only** — Spring Boot main class, OpenAPI annotation, Oracle datasource config, context test; no controllers/entities/services |
-| `backend/courses/` | Intended for courses, categories, submission, and admin review (port `8083`). | **Scaffold only** — Spring Boot main class, OpenAPI annotation, Oracle datasource config, context test; no controllers/entities/services |
-| `frontend/` | Vue 3 SPA for authentication, student overview, and teacher studio preview (Vite default port `5173`). | **Partially implemented** — Auth + session lifecycle integrated with backend; Teacher Studio is mock-data preview |
+| `backend/auth/` | Email-first authentication, registration, login, RS256 JWT access tokens, opaque refresh token rotation, logout, `/me` profile lookup (port `8081`). | **Implemented (in-memory)** — Oracle JDBC/JPA dependency wired (`ddl-auto=none`), but persistence uses `ConcurrentHashMap` |
+| `backend/users/` | Intended for user profiles, account status, and admin user management (port `8082`). | **Scaffold only** — Spring Boot main class, OpenAPI annotation, Oracle datasource config (`ddl-auto=none`), context test; no controllers/entities/services |
+| `backend/courses/` | Intended for courses, categories, submission, and admin review (port `8083`). | **Scaffold only** — Spring Boot main class, OpenAPI annotation, Oracle datasource config (`ddl-auto=none`), context test; no controllers/entities/services |
+| `docs/database/` | Oracle relational ERD design in DBML (`docs/database/coursehub.dbml`, synced with `V1__init_coursehub_schema.sql` and `backend/CourseHubDB.sql`). | **Implemented** (24 tables designed) |
+| `frontend/` | Vue 3 SPA for authentication, student overview, teacher studio preview, and interactive quiz studio/player preview (Vite default port `5173`). | **Partially implemented** — Auth + session lifecycle integrated with backend; Teacher Studio and Quiz Studio/Player are mock-data previews |
 | `outputs/`, `tmp/` | Planning documents (`CourseHub_Plan_Vue3_Oracle.docx`, v0 UI prompts) and helper script (`tmp/update_coursehub_plan.py`). | Non-runtime planning artifacts |
 
 ## 4. Implementation Status Summary
@@ -59,13 +61,16 @@ Verified from `frontend/package.json` and `frontend/README.md`:
 ### Implemented Features
 - **API Gateway routing & CORS** (`backend/api-gateway/`): Proxies `/api/auth/**`, `/api/users/**`, `/api/courses/**` preserving method, path, query, and body; allows CORS from `http://localhost:5173`; hosts Swagger UI at `/api/docs`.
 - **Auth Backend API (in-memory)** (`backend/auth/`): Email check (`POST /api/auth/check-email`), registration with auto-login (`POST /api/auth/register`), login (`POST /api/auth/login`), single-use refresh token rotation (`POST /api/auth/refresh`), idempotent logout (`POST /api/auth/logout`), current account lookup (`GET /api/auth/me`), BCrypt hashing, RS256 JWT signing/validation, structured JSON error responses.
+- **Oracle Database Schema & Flyway Migrations** (`backend/db-migration/`, `docs/database/coursehub.dbml`, `backend/CourseHubDB.sql`, `backend/.env.example`): Centralized Flyway `12.4.0` module defining 24 Oracle-compatible tables (`USER_ACCOUNT`, `COURSE`, `CHAPTER`, `LESSON`, `COURSE_ORDER`, `PAYMENT`, `PAYMENT_EVENT`, `ENROLLMENT`, `LESSON_PROGRESS`, `COURSE_REVIEW`, `QUIZ`, `QUESTION*`, `QUIZ_ATTEMPT`, `ATTEMPT_*`, etc.) with `GENERATED BY DEFAULT AS IDENTITY`, `NUMBER(1)` booleans, `CHECK` constraints, FK indexes, and `migrate.ps1` helper script.
 - **Frontend Auth & Session Lifecycle** (`frontend/src/views/auth/AuthView.vue`, `frontend/src/stores/auth.ts`, `frontend/src/services/sessionService.ts`, `frontend/src/router/index.ts`): Email-first 3-step UI, `localStorage` session persistence, automatic pre-expiry refresh (60s buffer), multi-tab locking via Web Locks API + `storage` sync, auth route guard protecting `/student/overview`.
+- **Root Repository Documentation** (`README.md`): Synthesizes the product plan, current microservices/frontend architecture, Oracle schema overview, local setup, and roadmap.
 
 ### Partially Implemented Features
-- **Oracle Database Integration** (`backend/*/pom.xml`, `backend/*/src/main/resources/application.properties`, `backend/.env`): Oracle JDBC driver (`ojdbc11`) and `spring-boot-starter-data-jpa` are configured in `auth`, `users`, and `courses`, and `backend/.env` supplies datasource variables. However, **zero JPA entities, repositories, or SQL migrations exist in source**.
-- **Student Overview** (`frontend/src/views/student/StudentOverviewView.vue`): Authenticated welcome screen and logout work; *"Become a Teacher"* modal (`BecomeTeacherDialog.vue`) is a UI preview with no backend submission.
+- **Oracle JPA Persistence in Services** (`backend/*/pom.xml`, `backend/*/src/main/resources/application.properties`, `backend/.env.example`): Oracle JDBC driver (`ojdbc11`), `spring-boot-starter-data-jpa`, `spring.jpa.hibernate.ddl-auto=none`, and `spring.jpa.open-in-view=false` are configured in `auth`, `users`, and `courses`, and the 24-table schema is provisioned via `backend/db-migration/`. However, **zero JPA `@Entity` classes or Spring Data `JpaRepository` interfaces exist in Java source yet**.
+- **Student Overview** (`frontend/src/views/student/StudentOverviewView.vue`): Authenticated welcome screen, navigation to `/quiz`, and logout work; *"Become a Teacher"* modal (`BecomeTeacherDialog.vue`) is a UI preview with no backend submission.
 - **Teacher Course & Lesson Management** (`frontend/src/views/teacher/*.vue`, `frontend/src/stores/teacherCourses.ts`, `frontend/src/data/mock-teacher-courses.ts`): Rich interactive UI for course listing/filtering/sorting/pagination, course status transitions (submit for review / hide), course detail tabs (overview, curriculum, enrolled students), and lesson detail editing/comments/quiz builder. All data is local mock state, routes set `meta: { mockPreview: true }` to bypass auth, and no backend APIs are called.
-- **Home Page** (`frontend/src/views/HomeView.vue`, `frontend/src/stores/counter.ts`): Starter placeholder page with a counter store and link to `/auth`.
+- **Quiz Studio & Player Preview** (`frontend/src/views/quiz/*.vue`, `frontend/src/components/quiz/*.vue`, `frontend/src/stores/quiz.ts`, `frontend/src/data/mock-quizzes.ts`, `frontend/src/router/quiz-router.ts`): Interactive mock UI covering Quiz Hub (`/quiz`), AI/PDF generator preview (`/quiz/ai-generator`), 8-slide-type editor (`/quiz/editor/:quizId`), detail (`/quiz/:quizId`), lobby (`/quiz/:quizId/lobby`), and live gameplay (`/quiz/:quizId/play`). All state is local mock data with `meta: { mockPreview: true }`.
+- **Home Page** (`frontend/src/views/HomeView.vue`, `frontend/src/stores/counter.ts`): Starter placeholder page with links to `/auth`, `/quiz`, and `/teacher/courses`, plus a counter store.
 
 ### Planned or Missing Features
 - **Business logic in `users` and `courses` services**: No controllers, DTOs, services, entities, or repositories exist.

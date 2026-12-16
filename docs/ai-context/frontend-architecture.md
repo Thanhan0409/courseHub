@@ -27,23 +27,28 @@ frontend/
     │   ├── account.ts           # Account
     │   ├── authFlow.ts          # AuthNextStep, CheckedEmail
     │   ├── authSession.ts       # AuthSession (tokens + expiresAt/refreshExpiresAt + Account)
-    │   └── course.ts            # Course, CourseStatus, CourseSection, CourseLesson, EnrolledStudent
+    │   ├── course.ts            # Course, CourseStatus, CourseSection, CourseLesson, EnrolledStudent
+    │   └── quiz.ts              # QuizItem, QuizSlide (8 types), QuizSettings, QuizLobbyPlayer, QuizAnswerRecord
     ├── services/                # Application service layer
     │   ├── authService.ts       # Orchestrates authApi + authMapper
     │   └── sessionService.ts    # Safe localStorage read/save/clear + legacy sessionStorage cleanup
     ├── stores/                  # Pinia setup stores
     │   ├── auth.ts              # Auth state, proactive token refresh, Web Locks + cross-tab sync
     │   ├── counter.ts           # Starter example store (used only by HomeView.vue)
+    │   ├── quiz.ts              # Client-side mock quiz library, editor, lobby, and play state
     │   └── teacherCourses.ts    # Client-side mock course list filtering, sorting, pagination, status updates
     ├── router/                  # Modular route definitions + global navigation guard
     │   ├── index.ts             # Router setup, beforeEach auth guard, session event listeners
     │   ├── auth-router.ts       # /auth
     │   ├── student-router.ts    # /student/overview (meta.requiresAuth: true)
     │   ├── teacher-router.ts    # /teacher/courses/** (meta.mockPreview: true)
+    │   ├── quiz-router.ts       # /quiz/** (meta.mockPreview: true)
     │   └── public-router.ts     # /, /:pathMatch(.*)*
     ├── data/
+    │   ├── mock-quizzes.ts         # Hardcoded quiz categories & demo quizzes
     │   └── mock-teacher-courses.ts # 6 hardcoded Vietnamese demo courses
-    ├── styles/                  # Shared non-scoped stylesheets for teacher studio pages
+    ├── styles/                  # Shared non-scoped stylesheets for teacher & quiz pages
+    │   ├── quiz.css
     │   ├── teacher-courses.css
     │   └── teacher-course-detail.css
     ├── views/                   # Route-level page components
@@ -51,6 +56,13 @@ frontend/
     │   ├── NotFoundView.vue
     │   ├── auth/AuthView.vue
     │   ├── student/StudentOverviewView.vue
+    │   ├── quiz/
+    │   │   ├── QuizHubView.vue
+    │   │   ├── QuizAiGeneratorView.vue
+    │   │   ├── QuizEditorView.vue
+    │   │   ├── QuizDetailView.vue
+    │   │   ├── QuizLobbyView.vue
+    │   │   └── QuizPlayView.vue
     │   └── teacher/
     │       ├── TeacherCoursesView.vue
     │       ├── TeacherCourseDetailView.vue
@@ -59,6 +71,12 @@ frontend/
         ├── auth/
         │   ├── AuthBrandPanel.vue
         │   └── ForgotPasswordDialog.vue (placeholder UI)
+        ├── quiz/
+        │   ├── QuizBrandLogo.vue
+        │   ├── QuizPdfUploadModal.vue
+        │   ├── QuizSettingsModal.vue
+        │   ├── QuizSlideEditorPanel.vue
+        │   └── QuizSlideTypePicker.vue
         ├── student/
         │   └── BecomeTeacherDialog.vue (placeholder UI)
         └── teacher/
@@ -105,6 +123,12 @@ Follows a clean unidirectional layering:
 | `/teacher/courses` | `teacher-courses-preview` | `TeacherCoursesView.vue` (lazy) | `mockPreview: true` — **bypasses `beforeEach` auth check** |
 | `/teacher/courses/:courseId` | `teacher-course-detail-preview` | `TeacherCourseDetailView.vue` (lazy) | `mockPreview: true` — **bypasses auth check** |
 | `/teacher/courses/:courseId/lessons/:lessonId` | `teacher-lesson-detail-preview` | `TeacherLessonDetailView.vue` (lazy) | `mockPreview: true` — **bypasses auth check** |
+| `/quiz` | `quiz-hub` | `QuizHubView.vue` (lazy) | `mockPreview: true` — **bypasses auth check** |
+| `/quiz/ai-generator` | `quiz-ai-generator` | `QuizAiGeneratorView.vue` (lazy) | `mockPreview: true` — **bypasses auth check** |
+| `/quiz/editor/:quizId` | `quiz-editor` | `QuizEditorView.vue` (lazy) | `mockPreview: true` — **bypasses auth check** |
+| `/quiz/:quizId` | `quiz-detail` | `QuizDetailView.vue` (lazy) | `mockPreview: true` — **bypasses auth check** |
+| `/quiz/:quizId/lobby` | `quiz-lobby` | `QuizLobbyView.vue` (lazy) | `mockPreview: true` — **bypasses auth check** |
+| `/quiz/:quizId/play` | `quiz-play` | `QuizPlayView.vue` (lazy) | `mockPreview: true` — **bypasses auth check** |
 | `/:pathMatch(.*)*` | `not-found` | `NotFoundView.vue` (eager) | 404 fallback |
 
 ---
@@ -122,7 +146,7 @@ Follows a clean unidirectional layering:
 
 ### Flow B: Student Overview & Logout (`/student/overview`)
 1. Navigation guard ensures valid session (refreshing access token silently if within 60s of expiry or expired while refresh token is valid).
-2. `StudentOverviewView.vue` greets `auth.account?.firstName`.
+2. `StudentOverviewView.vue` greets `auth.account?.firstName` and provides navigation to `/quiz` and `/`.
 3. Clicking *"Đăng ký trở thành giảng viên"* opens `BecomeTeacherDialog.vue` (UI-only preview; displays a notice on submit without calling backend).
 4. Clicking *"Đăng xuất"* calls `auth.logout()` (clears `localStorage`/timer immediately and fires best-effort `POST /api/auth/logout` with the refresh token) and redirects to `/auth`.
 
@@ -133,4 +157,9 @@ Follows a clean unidirectional layering:
    - *Nội dung khóa học*: Hardcoded 3-section, 8-lesson curriculum in local component `ref` (supports navigating to lesson detail or deleting a lesson in memory via `window.confirm`).
    - *Học viên*: Hardcoded 8 enrolled students in local `ref` with search and pagination.
 3. **Lesson Detail (`TeacherLessonDetailView.vue`)**: Uses hardcoded course/lesson/sections/comments state in local `ref`s. Allows toggling fake video playback, downloading inline `data:text/plain` mock attachments, editing lesson title/description/objectives in memory, replying to mock student comments, and building/inserting a local mock quiz into the outline. **All edits are lost on reload and no API calls occur.**
-4. **Sidebar (`TeacherSidebar.vue`)**: Hardcoded user *"Alex Morgan"* and non-navigating placeholder links (`href="#"` with `@click.prevent`).
+4. **Sidebar (`TeacherSidebar.vue`)**: Hardcoded user *"Alex Morgan"*; links to `/teacher/courses` and `/quiz` via `<RouterLink>`, while remaining menu items are placeholders (`href="#"` with `@click.prevent`).
+
+### Flow D: Quiz Studio & Player Preview (`/quiz/**` — Mock Only)
+1. **Quiz Hub (`QuizHubView.vue`)**: Reads `useQuizStore` (`src/stores/quiz.ts`) seeded from `src/data/mock-quizzes.ts`. Supports category filtering, search, joining a lobby by PIN, and browsing recent/AI quiz carousels.
+2. **Quiz Editor & AI Generator (`QuizEditorView.vue`, `QuizAiGeneratorView.vue`)**: Client-side editor supporting 8 slide types (`buttons`, `checkboxes`, `reorder`, `range`, `location`, `pinpoint`, `type-answer`, `info`), quiz settings (`QuizSettingsModal.vue`), slide picker (`QuizSlideTypePicker.vue`), and mock PDF/AI generation (`QuizPdfUploadModal.vue`).
+3. **Quiz Detail, Lobby & Live Play (`QuizDetailView.vue`, `QuizLobbyView.vue`, `QuizPlayView.vue`)**: Preview detail page, mock multiplayer lobby, and interactive gameplay/scoring loop. **All state is local Pinia mock data and no backend APIs are called.**
