@@ -1,0 +1,40 @@
+{
+  "services": [
+    {
+      "name": "auth",
+      "dir": "auth",
+      "portEnv": "AUTH_PORT",
+      "defaultPort": 8081,
+      "healthPath": "/api/auth/v3/api-docs",
+      "startOrder": 1,
+      "requiresDb": true
+    },
+    {
+      "name": "users",
+      "dir": "users",
+      "portEnv": "USERS_PORT",
+      "defaultPort": 8082,
+      "healthPath": "/actuator/health",
+      "startOrder": 1,
+      "requiresDb": true
+    },
+    {
+      "name": "courses",
+      "dir": "courses",
+      "portEnv": "COURSES_PORT",
+      "defaultPort": 8083,
+      "healthPath": "/actuator/health",
+      "startOrder": 1,
+      "requiresDb": true
+    },
+    {
+      "name": "api-gateway",
+      "dir": "api-gateway",
+      "portEnv": "GATEWAY_PORT",
+      "defaultPort": 8000,
+      "healthPath": "/actuator/health",
+      "startOrder": 2,
+      "requiresDb": false
+    }
+  ]
+}

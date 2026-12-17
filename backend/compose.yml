@@ -1,0 +1,118 @@
+name: coursehub-backend
+
+x-oracle-env: &oracle-env
+  SPRING_DATASOURCE_URL: ${DOCKER_DATASOURCE_URL:-jdbc:oracle:thin:@//host.docker.internal:1521/FREEPDB1}
+  SPRING_DATASOURCE_USERNAME: ${SPRING_DATASOURCE_USERNAME:?Set SPRING_DATASOURCE_USERNAME in backend/.env}
+  SPRING_DATASOURCE_PASSWORD: ${SPRING_DATASOURCE_PASSWORD:?Set SPRING_DATASOURCE_PASSWORD in backend/.env}
+
+x-host-gateway: &host-gateway
+  extra_hosts:
+    - "host.docker.internal:host-gateway"
+
+services:
+  db-migrate:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: db-migrate
+    environment:
+      <<: *oracle-env
+    <<: *host-gateway
+    restart: "no"
+
+  auth:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: runtime
+      args:
+        MODULE_NAME: auth
+    environment:
+      <<: *oracle-env
+      AUTH_PORT: "8081"
+    ports:
+      - "${AUTH_PORT:-8081}:8081"
+    <<: *host-gateway
+    depends_on:
+      db-migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q --spider http://localhost:8081/api/auth/v3/api-docs || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+
+  users:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: runtime
+      args:
+        MODULE_NAME: users
+    environment:
+      <<: *oracle-env
+      USERS_PORT: "8082"
+    ports:
+      - "${USERS_PORT:-8082}:8082"
+    <<: *host-gateway
+    depends_on:
+      db-migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q --spider http://localhost:8082/actuator/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+
+  courses:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: runtime
+      args:
+        MODULE_NAME: courses
+    environment:
+      <<: *oracle-env
+      COURSES_PORT: "8083"
+    ports:
+      - "${COURSES_PORT:-8083}:8083"
+    <<: *host-gateway
+    depends_on:
+      db-migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q --spider http://localhost:8083/actuator/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+
+  api-gateway:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: runtime
+      args:
+        MODULE_NAME: api-gateway
+    environment:
+      GATEWAY_PORT: "8000"
+      AUTH_SERVICE_URL: http://auth:8081
+      USERS_SERVICE_URL: http://users:8082
+      COURSES_SERVICE_URL: http://courses:8083
+    ports:
+      - "${GATEWAY_PORT:-8000}:8000"
+    depends_on:
+      auth:
+        condition: service_healthy
+      users:
+        condition: service_healthy
+      courses:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q --spider http://localhost:8000/actuator/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 15s
