@@ -4,13 +4,27 @@ Table USER_ACCOUNT {
   last_name varchar2(100) [not null]
   email varchar2(254) [not null, unique]
   password_hash varchar2(255) [not null]
+  phone varchar2(20)
+  avatar_url varchar2(2000)
 
-  is_admin boolean [not null, default: false]
-  is_teacher boolean [not null, default: false]
-
-  status varchar2(20) [not null, note: 'ACTIVE, BANNED']
+  role varchar2(20) [not null, default: 'STUDENT', note: 'STUDENT, TEACHER, ADMIN']
+  status varchar2(20) [not null, default: 'ACTIVE', note: 'ACTIVE, BANNED']
   created_at timestamp [not null]
   updated_at timestamp
+}
+
+Table AUTH_REFRESH_TOKEN {
+  token_id number [pk]
+  user_id number [not null]
+  token_hash varchar2(64) [not null, unique]
+  expires_at timestamp [not null]
+  created_at timestamp [not null]
+  revoked_at timestamp
+
+  indexes {
+    user_id
+    expires_at
+  }
 }
 
 Table COURSE {
@@ -282,6 +296,7 @@ Table ATTEMPT_REORDER_ITEM {
   }
 }
 
+Ref: USER_ACCOUNT.user_id < AUTH_REFRESH_TOKEN.user_id [delete: cascade]
 Ref: USER_ACCOUNT.user_id < COURSE.teacher_id
 Ref: COURSE.course_id < CHAPTER.course_id
 Ref: COURSE.course_id - COURSE_THUMBNAIL.course_id

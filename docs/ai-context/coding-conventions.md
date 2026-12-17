@@ -11,11 +11,11 @@
   - `controller` (`*Controller.java`)
   - `dto` (`*Request.java`, `*Response.java`, `ApiError.java`)
   - `service` (`*Service.java`)
-  - `repository` (`*Repository.java`, `InMemory*Repository.java`)
-  - `model` (`Account.java`)
+  - `repository` (`*Repository.java` extending Spring Data `JpaRepository`)
+  - `model` (JPA `@Entity` classes mapped 1-to-1 to Oracle tables: `UserAccount.java`, `AuthRefreshToken.java`)
   - `exception` (`*Exception.java`, `*ExceptionHandler.java`)
 - **Java language style**:
-  - Immutable `record` classes for all DTOs, internal `Account` model, and internal value records (`IssuedToken`, `StoredToken`).
+  - Immutable `record` classes for all HTTP DTOs and internal value records (`IssuedToken`); mutable JPA `@Entity` classes with protected no-arg constructors under `model/` (never returned directly from controllers).
   - **Constructor injection** exclusively (no field `@Autowired` in production code; `@Autowired` is used only in `@SpringBootTest` test classes).
   - `var` used frequently for local variables in services, configs, and tests.
   - Indentation note: Spring Initializr-generated files (`*Application.java`, `pom.xml`, `*ApplicationTests.java`) use tabs; newly authored classes (`AuthController`, `AuthService`, `GatewayCorsConfiguration`, etc.) use 4 spaces.
@@ -73,12 +73,12 @@
 ### Backend
 - **Framework**: JUnit 5 (`org.junit.jupiter.api.Test`) + Spring Boot Test (`@SpringBootTest(webEnvironment = RANDOM_PORT)`).
 - **HTTP testing style**: Uses JDK `java.net.http.HttpClient` against the live random-port server (rather than `MockMvc`), reading the bound port via `environment.getRequiredProperty("local.server.port")`.
-- **Concurrency testing**: Uses Java 21 virtual threads (`Executors.newVirtualThreadPerTaskExecutor()`) + `CountDownLatch` in `InMemoryAccountRepositoryTests` and `AuthFlowTests`.
+- **Concurrency testing**: Uses Java 21 virtual threads (`Executors.newVirtualThreadPerTaskExecutor()`) + `CountDownLatch` in `AuthFlowTests` (concurrent registration against Oracle `UX_USER_ACCOUNT_EMAIL` and concurrent refresh token rotation against Oracle row locking).
+- **Database test hygiene**: `AuthFlowTests` and `RegistrationTests` run against the live Oracle `COURSEHUB` schema, track all generated test emails in a `ConcurrentHashMap.newKeySet()`, and delete only test-created `USER_ACCOUNT` rows in `@AfterEach` (cascading to `AUTH_REFRESH_TOKEN` via `ON DELETE CASCADE`) without touching developer accounts.
 - **Gateway isolation testing**: Uses `com.sun.net.httpserver.HttpServer` fake upstreams wired via `@DynamicPropertySource` (`GatewayRoutingTests`).
 - **Observed Coverage & Gaps**:
-  - `api-gateway`: Routing, URL/port precedence, unmatched paths, `/actuator/health`, CORS preflight, Swagger UI & proxied specs (`GatewayRoutingTests`, `ApiGatewayApplicationTests`).
-  - `auth`: Registration validation/normalization/BCrypt (`RegistrationTests`), concurrency (`InMemoryAccountRepositoryTests`), email-first flow + JWT claims/tampering/expiry/issuer/nbf + OpenAPI spec (`AuthFlowTests`), context load (`AuthApplicationTests`).
-  - **Gap in `auth` tests**: `POST /api/auth/refresh` and `POST /api/auth/logout` do **not** currently have automated tests in `backend/auth/src/test/`.
+  - `api-gateway`: Routing, URL/port precedence, unmatched paths, `/actuator/health`, CORS preflight, Swagger UI & proxied specs (`GatewayRoutingTests`, `ApiGatewayApplicationTests` — 5 tests).
+  - `auth`: Registration validation/normalization/BCrypt/role+status defaults (`RegistrationTests` — 10 tests), email-first flow + refresh token SHA-256 storage/rotation/reuse rejection/concurrent refresh + idempotent logout + JWT claims/tampering/expiry/issuer/nbf + OpenAPI spec + concurrent registration (`AuthFlowTests` — 15 tests), context load (`AuthApplicationTests` — 1 test). Total: 26 Oracle-backed integration tests.
   - `users` & `courses`: Only generated empty `contextLoads()` tests (`UsersApplicationTests`, `CoursesApplicationTests`).
 
 ### Frontend

@@ -6,9 +6,9 @@
 
 | Module | Artifact | Default Port | Env Overrides | Status |
 | :--- | :--- | :--- | :--- | :--- |
-| `backend/db-migration` | `com.coursehub:db-migration` | N/A (CLI / Maven) | `SPRING_DATASOURCE_*` (via `backend/.env`) | **Implemented** (Flyway `12.4.0` Oracle migrations: `V1__init_coursehub_schema.sql`, `migrate.ps1`) |
+| `backend/db-migration` | `com.coursehub:db-migration` | N/A (CLI / Maven) | `SPRING_DATASOURCE_*` (via `backend/.env`) | **Implemented** (Flyway `12.4.0` Oracle migrations: `V1__init_coursehub_schema.sql`, `V2__add_auth_refresh_token_and_update_user_account.sql`, `migrate.ps1`) |
 | `backend/api-gateway` | `com.coursehub:api-gateway` | `8000` | `GATEWAY_PORT`, `AUTH_PORT`, `USERS_PORT`, `COURSES_PORT`, `AUTH_SERVICE_URL`, `USERS_SERVICE_URL`, `COURSES_SERVICE_URL` | **Implemented** (routing, CORS, Swagger UI) |
-| `backend/auth` | `com.coursehub:auth` | `8081` | `AUTH_PORT`, `SPRING_DATASOURCE_*` (via `../.env`) | **Implemented (in-memory storage)** |
+| `backend/auth` | `com.coursehub:auth` | `8081` | `AUTH_PORT`, `SPRING_DATASOURCE_*` (via `../.env`) | **Implemented (Oracle JPA)** |
 | `backend/users` | `com.coursehub:users` | `8082` | `USERS_PORT`, `SPRING_DATASOURCE_*` (via `../.env`) | **Scaffold only** |
 | `backend/courses` | `com.coursehub:courses` | `8083` | `COURSES_PORT`, `SPRING_DATASOURCE_*` (via `../.env`) | **Scaffold only** |
 
@@ -50,9 +50,9 @@
 | `config` | `SecurityConfig.java`, `JwtConfig.java` | Stateless Spring Security filter chain, BCrypt encoder, UTC `Clock`, ephemeral RSA-2048 `KeyPair`, Nimbus `JwtEncoder` & `JwtDecoder`. |
 | `controller` | `AuthController.java` | `@RestController` mapped to `/api/auth`; handles 6 endpoints with `@Valid` request binding. |
 | `dto` | `CheckEmailRequest`, `CheckEmailResponse`, `RegisterRequest`, `LoginRequest`, `RefreshTokenRequest`, `AuthResponse`, `AccountResponse`, `ApiError` | Immutable Java `record` HTTP contracts; input normalization and Jakarta Bean Validation constraints live on request records. |
-| `service` | `AuthService.java`, `JwtService.java`, `RefreshTokenService.java` | Business logic (account lookup/creation, password check, session issuance), RS256 JWT generation, opaque refresh token issuance/rotation/revocation. |
-| `repository` | `AccountRepository.java`, `InMemoryAccountRepository.java` | Storage interface and `ConcurrentHashMap`-backed in-memory implementation keyed by normalized email. |
-| `model` | `Account.java` | Internal domain `record Account(UUID id, String email, String firstName, String lastName, String passwordHash)`. |
+| `service` | `AuthService.java`, `JwtService.java`, `RefreshTokenService.java` | Business logic (account lookup/creation, active status & password checks, session issuance), RS256 JWT generation, Oracle-backed opaque refresh token issuance/atomic rotation/idempotent revocation. |
+| `repository` | `AccountRepository.java`, `RefreshTokenRepository.java` | Spring Data `JpaRepository` interfaces for `UserAccount` (`findByEmail`) and `AuthRefreshToken` (`findByTokenHash`, `findByUserId`, atomic `@Modifying` `consumeByTokenHash`, `revokeByTokenHash`, `deleteExpiredByUserId`). |
+| `model` | `UserAccount.java`, `AuthRefreshToken.java` | JPA `@Entity` classes mapped 1-to-1 to Oracle `USER_ACCOUNT` (with nested `Role` and `Status` enums) and `AUTH_REFRESH_TOKEN`. |
 | `exception` | `AuthExceptionHandler.java`, `DuplicateEmailException`, `InvalidCredentialsException`, `InvalidRefreshTokenException` | `@RestControllerAdvice` mapping domain, validation, and malformed JSON exceptions into uniform `ApiError` responses. |
 
 #### Traced Request Flows
@@ -60,48 +60,48 @@
 1. **Email Check (`POST /api/auth/check-email`)**
    - `SecurityFilterChain` permits unauthenticated `POST /api/auth/check-email`.
    - Jackson deserializes `CheckEmailRequest` → compact constructor trims and lowercases `email` (`Locale.ROOT`) → `@Valid` validates `@NotBlank @Email @Size(max = 254)`.
-   - `AuthController.checkEmail()` → `AuthService.checkEmail()` → `AccountRepository.findByEmail(email)` (`InMemoryAccountRepository`, `ConcurrentHashMap.get`).
+   - `AuthController.checkEmail()` → `AuthService.checkEmail()` → `AccountRepository.findByEmail(email)` (Oracle `USER_ACCOUNT`).
    - Returns `200 OK` with `CheckEmailResponse(email, LOGIN | REGISTER)`. Never creates an account.
 
 2. **Registration (`POST /api/auth/register`)**
    - `SecurityFilterChain` permits unauthenticated request.
    - `RegisterRequest` compact constructor trims/lowercases `email`, trims `firstName` and `lastName` (does **not** trim `password`) → `@Valid` validates lengths, password regex (≥1 Unicode uppercase `\p{Lu}` and ≥1 punctuation/symbol `[\p{P}\p{S}]`), and `@AssertTrue isPasswordWithinByteLimit()` (≤72 UTF-8 bytes for BCrypt).
    - `AuthController.register()` (`@ResponseStatus(CREATED)`) → `AuthService.register()`:
-     - Generates `UUID.randomUUID()` and BCrypt-hashes password via `PasswordEncoder.encode()`.
-     - Atomically inserts via `accountRepository.saveIfAbsent(account)` (`ConcurrentHashMap.putIfAbsent`). If duplicate, throws `DuplicateEmailException` → `409 EMAIL_ALREADY_EXISTS`.
-     - Calls `authenticate(account)`: issues opaque refresh token via `RefreshTokenService.issue(account.id())` and signed RS256 JWT via `JwtService.authenticate(...)`.
+     - Checks `accountRepository.findByEmail(email)` first, then creates `UserAccount` with `Role.STUDENT`, `Status.ACTIVE`, BCrypt password hash, and UTC `createdAt`, persisting via `accountRepository.saveAndFlush(account)` so Oracle generates `USER_ID` (`GenerationType.IDENTITY`).
+     - Concurrent duplicate registrations hit Oracle `UX_USER_ACCOUNT_EMAIL` (`DataIntegrityViolationException`), which is translated to `DuplicateEmailException` → `409 EMAIL_ALREADY_EXISTS`.
+     - Calls `authenticate(saved)`: issues opaque refresh token via `RefreshTokenService.issue(saved.getId())` (persisted in `AUTH_REFRESH_TOKEN` as SHA-256 hash) and signed RS256 JWT via `JwtService.authenticate(...)`.
    - Returns `201 Created` with `AuthResponse`.
 
 3. **Login (`POST /api/auth/login`)**
    - `LoginRequest` normalizes `email` and validates non-blank password ≤72 UTF-8 bytes.
-   - `AuthService.login()` looks up account by email (`InMemoryAccountRepository.findByEmail`) and checks `passwordEncoder.matches(raw, hash)`. Both unknown email and wrong password throw `InvalidCredentialsException` → identical `401 INVALID_CREDENTIALS` response.
+   - `AuthService.login()` looks up `UserAccount` by email in Oracle and verifies `account.isActive()` and `passwordEncoder.matches(raw, hash)`. Unknown email, inactive account, and wrong password all throw `InvalidCredentialsException` → identical `401 INVALID_CREDENTIALS` response.
    - Calls `authenticate(account)` → returns `200 OK` with `AuthResponse`.
 
 4. **Token Refresh (`POST /api/auth/refresh`)**
    - `RefreshTokenRequest` validates `@NotBlank @Size(max = 256)`.
-   - `AuthService.refresh()` calls `RefreshTokenService.consume(rawToken)`:
-     - Computes SHA-256 Base64URL hash and atomically removes it from `ConcurrentHashMap` (`tokens.remove(hash)`).
-     - Rejects if missing or expired (`!expiresAt.isAfter(clock.instant())`) → `401 INVALID_REFRESH_TOKEN`.
-   - Verifies account still exists via `accountRepository.findById(accountId)` (linear scan over `accountsByEmail.values()`).
-   - Issues brand new refresh token + access JWT → returns `200 OK` with `AuthResponse`.
+   - `AuthService.refresh()` (`@Transactional`) calls `RefreshTokenService.consume(rawToken)`:
+     - Computes SHA-256 Base64URL hash and executes atomic JPQL `UPDATE AuthRefreshToken t SET t.revokedAt = :now WHERE t.tokenHash = :tokenHash AND t.revokedAt IS NULL AND t.expiresAt > :now` (`RefreshTokenRepository.consumeByTokenHash`).
+     - Rejects if `0` rows updated (missing, expired, or already revoked/rotated) → `401 INVALID_REFRESH_TOKEN`.
+     - Reads `userId` from the consumed row and verifies the `UserAccount` still exists and `isActive()`.
+   - Issues brand new hashed refresh token + access JWT inside the same transaction → returns `200 OK` with `AuthResponse`.
 
 5. **Logout (`POST /api/auth/logout`)**
-   - Validates `RefreshTokenRequest` → `AuthService.logout()` → `RefreshTokenService.revoke(rawToken)` (`tokens.remove(hash)`).
-   - Always returns `204 No Content` (idempotent even if token does not exist). Note: Already-issued access JWTs remain valid until their 15-minute expiry (stateless).
+   - Validates `RefreshTokenRequest` → `AuthService.logout()` → `RefreshTokenService.revoke(rawToken)` (`RefreshTokenRepository.revokeByTokenHash`, setting `REVOKED_AT = :now` where `REVOKED_AT IS NULL`).
+   - Always returns `204 No Content` (idempotent even if token does not exist or is already revoked). Note: Already-issued access JWTs remain valid until their 15-minute expiry (stateless).
 
 6. **Current Account (`GET /api/auth/me`)**
    - `SecurityFilterChain` requires `Authorization: Bearer <token>`.
    - `NimbusJwtDecoder` verifies RS256 signature with the in-memory RSA public key, validates `exp`/`nbf` with `Duration.ZERO` clock skew using injected `Clock`, and validates `iss == "coursehub-auth"`. Failure returns `401 UNAUTHORIZED` with `WWW-Authenticate: Bearer` header.
    - `AuthController.me(@AuthenticationPrincipal Jwt jwt)` passes `jwt.getSubject()` to `AuthService.currentAccount()`.
-   - Parses UUID and queries `accountRepository.findById(id)`. Missing/invalid subject or missing account throws `InvalidCredentialsException` (`401 INVALID_CREDENTIALS`).
-   - Returns `200 OK` with `AccountResponse` (no `passwordHash`).
+   - Parses `Long.parseLong(subject)` and queries `accountRepository.findById(id).filter(UserAccount::isActive)`. Missing/non-numeric subject, missing account, or banned account throws `InvalidCredentialsException` (`401 INVALID_CREDENTIALS`).
+   - Returns `200 OK` with `AccountResponse` (stringified `USER_ID`, email, firstName, lastName; no `passwordHash`).
 
 #### Authentication & Authorization Details (`backend/auth`)
 - **Authentication**: Stateless Bearer JWT (`SessionCreationPolicy.STATELESS`); CSRF, HTTP Basic, form login, and Spring Security logout are explicitly disabled (`SecurityConfig.java`).
-- **Signing Keys**: Generated at startup via `KeyPairGenerator.getInstance("RSA")` (2048-bit) in `JwtConfig.java`. Restarting `auth` invalidates all existing access tokens (and wipes in-memory accounts and refresh tokens).
-- **JWT Claims** (`JwtService.java`): `iss` (`coursehub-auth`), `sub` (Account UUID), `iat`, `exp` (`iat + 15 minutes`), `jti` (random UUID). **No roles/authorities/permissions claims are currently issued.**
-- **Authorization**: Binary authenticated vs. `permitAll()` only. Public endpoints: `POST /api/auth/{register,check-email,login,refresh,logout}` and `GET /api/auth/v3/api-docs`. Everything else (including `/api/auth/me` and `/actuator/health`) requires a valid Bearer JWT. There is **no RBAC (`ROLE_STUDENT`, `ROLE_TEACHER`, `ROLE_ADMIN`) implemented yet**.
-- **Database Note**: Although `backend/auth/pom.xml` includes `spring-boot-starter-data-jpa` and `ojdbc11`, and `application.properties` imports `../.env` for Oracle datasource settings (with `spring.jpa.hibernate.ddl-auto=none` and `spring.jpa.open-in-view=false`), **no code in `auth` interacts with the database yet**.
+- **Signing Keys**: Generated at startup via `KeyPairGenerator.getInstance("RSA")` (2048-bit) in `JwtConfig.java`. Accounts and refresh tokens survive `auth` restarts in Oracle, while restarting `auth` invalidates active 15-minute access JWTs until clients refresh.
+- **JWT Claims** (`JwtService.java`): `iss` (`coursehub-auth`), `sub` (stringified numeric `USER_ACCOUNT.USER_ID`), `iat`, `exp` (`iat + 15 minutes`), `jti` (random UUID). **No roles/authorities/permissions claims are currently issued** (even though `USER_ACCOUNT.ROLE` is persisted in Oracle).
+- **Authorization**: Binary authenticated vs. `permitAll()` only. Public endpoints: `POST /api/auth/{register,check-email,login,refresh,logout}` and `GET /api/auth/v3/api-docs`. Everything else (including `/api/auth/me` and `/actuator/health`) requires a valid Bearer JWT. There is **no RBAC (`ROLE_STUDENT`, `ROLE_TEACHER`, `ROLE_ADMIN`) enforcement in Spring Security yet**.
+- **Database Configuration**: `backend/auth/src/main/resources/application.properties` configures Oracle JDBC (`ojdbc11`), `spring.jpa.hibernate.ddl-auto=none`, `spring.jpa.open-in-view=false`, `spring.jpa.properties.hibernate.jdbc.time_zone=UTC`, and `spring.jpa.properties.hibernate.type.preferred_instant_jdbc_type=TIMESTAMP` (required so Hibernate 7 maps Java `Instant` cleanly onto Oracle `TIMESTAMP` columns without `ORA-18716`).
 
 ---
 
@@ -130,6 +130,7 @@
 - **Implemented files**:
   - `pom.xml`: Configures `org.flywaydb:flyway-maven-plugin` (`12.4.0`) with `flyway-database-oracle` and `ojdbc11:23.26.4.0.0`, `validateMigrationNaming=true`, `baselineOnMigrate=false`, `cleanDisabled=true`.
   - `src/main/resources/db/migration/V1__init_coursehub_schema.sql`: Initial Oracle migration creating 24 tables, PK/FK/UNIQUE/CHECK constraints, 25 FK indexes, and column comments.
+  - `src/main/resources/db/migration/V2__add_auth_refresh_token_and_update_user_account.sql`: V2 migration adding `PHONE`, `AVATAR_URL`, and `ROLE` (`STUDENT`, `TEACHER`, `ADMIN`) to `USER_ACCOUNT` (migrating and dropping legacy `IS_ADMIN`/`IS_TEACHER`), and creating `AUTH_REFRESH_TOKEN` with `UNIQUE(TOKEN_HASH)`, `FK -> USER_ACCOUNT(USER_ID) ON DELETE CASCADE`, and indexes on `USER_ID` and `EXPIRES_AT`.
   - `migrate.ps1`: PowerShell helper supporting `migrate`, `info`, `validate`, `repair`, `baseline`; loads `backend/.env` (see `backend/.env.example`) and resolves Maven automatically from `PATH` or `~/.m2/wrapper/dists`.
 
 ---
