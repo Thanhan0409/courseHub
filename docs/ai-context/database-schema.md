@@ -22,7 +22,7 @@ All three business backend modules (`auth`, `users`, `courses`) and the migratio
   spring.jpa.open-in-view=false
   ```
 - **Environment Files**:
-  - `backend/.env.example` documents the 3 required keys (`SPRING_DATASOURCE_URL`, `SPRING_DATASOURCE_USERNAME`, `SPRING_DATASOURCE_PASSWORD`).
+  - `backend/.env.example` documents the 3 required keys (`SPRING_DATASOURCE_URL`, `SPRING_DATASOURCE_USERNAME`, `SPRING_DATASOURCE_PASSWORD`) plus optional Docker and port override variables (`DOCKER_DATASOURCE_URL`, `ORACLE_DOCKER_PORT`, `GATEWAY_PORT`, `AUTH_PORT`, `USERS_PORT`, `COURSES_PORT`).
   - `backend/.env` is local and gitignored via `.gitignore` (values intentionally redacted).
 - **Schema Control**: Hibernate DDL auto-mutation is explicitly disabled (`spring.jpa.hibernate.ddl-auto=none`) so schema evolution is managed exclusively by Flyway in `backend/db-migration/`.
 
@@ -70,7 +70,9 @@ The only domain data structures stored at runtime exist in `backend/auth` using 
 - **Migration directory**: `backend/db-migration/src/main/resources/db/migration/`
   - `V1__init_coursehub_schema.sql` — Verified applied on local Oracle `COURSEHUB` schema (`24` business tables + `flyway_schema_history`).
 - **Safety flags**: `validateMigrationNaming=true`, `baselineOnMigrate=false`, `cleanDisabled=true`.
-- **Execution helper**: `backend/db-migration/migrate.ps1` (`info`, `migrate`, `validate`, `repair`, `baseline`), reading `SPRING_DATASOURCE_*` from `backend/.env` or process environment variables.
+- **Execution helpers**:
+  - Local CLI: `backend/db-migration/migrate.ps1` (`info`, `migrate`, `validate`, `repair`, `baseline`) or via `backend/dev.ps1` (`migrate`, `migrate-info`, `migrate-validate`, `up -Migrate`), reading `SPRING_DATASOURCE_*` from `backend/.env` or process environment variables.
+  - Docker Compose: One-shot `db-migrate` service in `backend/compose.yml` (targeting host local Oracle via `DOCKER_DATASOURCE_URL`) and `backend/compose.oracle.yml` (targeting containerized `gvenzl/oracle-free:23-slim` after `service_healthy`), automatically running `flyway:migrate` before `auth`, `users`, and `courses` start.
 - **Evolution policy**: Already-applied versioned scripts must remain immutable; future schema updates must be added as new `V2__...sql`, `V3__...sql` migrations.
 
 ---

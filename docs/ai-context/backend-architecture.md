@@ -1,6 +1,6 @@
 # CourseHub — Backend Architecture
 
-> **Analysis basis**: Full inspection of all Java source files, `pom.xml` files, `application.properties`, `db-migration/`, and test suites across `backend/db-migration`, `backend/api-gateway`, `backend/auth`, `backend/users`, and `backend/courses`.
+> **Analysis basis**: Full inspection of all Java source files, `pom.xml` files, `application.properties`, `db-migration/`, orchestration scripts (`dev.ps1`, `scripts/services.json`), Docker definitions (`Dockerfile`, `.dockerignore`, `compose.yml`, `compose.oracle.yml`), and test suites across `backend/db-migration`, `backend/api-gateway`, `backend/auth`, `backend/users`, and `backend/courses`.
 
 ## 1. Backend Modules Overview
 
@@ -131,3 +131,25 @@
   - `pom.xml`: Configures `org.flywaydb:flyway-maven-plugin` (`12.4.0`) with `flyway-database-oracle` and `ojdbc11:23.26.4.0.0`, `validateMigrationNaming=true`, `baselineOnMigrate=false`, `cleanDisabled=true`.
   - `src/main/resources/db/migration/V1__init_coursehub_schema.sql`: Initial Oracle migration creating 24 tables, PK/FK/UNIQUE/CHECK constraints, 25 FK indexes, and column comments.
   - `migrate.ps1`: PowerShell helper supporting `migrate`, `info`, `validate`, `repair`, `baseline`; loads `backend/.env` (see `backend/.env.example`) and resolves Maven automatically from `PATH` or `~/.m2/wrapper/dists`.
+
+---
+
+## 3. Local Orchestration & Containerization
+
+Detailed usage instructions live in `backend/ENVIRONMENT_GUIDE.md`. Two complementary workflows are implemented:
+
+### 3.1 Local JVM Runner (`backend/dev.ps1` + `backend/scripts/services.json`)
+- **Declarative Registry** (`backend/scripts/services.json`): Lists `auth` (`8081`, `startOrder: 1`, `requiresDb: true`), `users` (`8082`, `startOrder: 1`, `requiresDb: true`), `courses` (`8083`, `startOrder: 1`, `requiresDb: true`), and `api-gateway` (`8000`, `startOrder: 2`, `requiresDb: false`). Adding future microservices (`8084`–`8094`) only requires adding an entry here.
+- **Healthcheck Endpoints**:
+  - `auth` uses `GET /api/auth/v3/api-docs` (public OpenAPI endpoint) because `/actuator/health` requires Bearer JWT authentication (`SecurityConfig.java`, verified by `RegistrationTests#keepsOtherEndpointsProtected`).
+  - `users`, `courses`, and `api-gateway` use `GET /actuator/health`.
+- **Commands & Lifecycle**: `up`, `down`, `restart`, `status`, `logs <service>`, `build`, `migrate`, `migrate-info`, `migrate-validate` with `-Only`, `-Exclude`, `-Build`, `-Migrate`, `-Tail`, `-Follow`, `-Err`. Loads `backend/.env` (preserving terminal overrides), launches packaged `java -jar` processes in parallel per `startOrder` batch, tracks Java PIDs and stdout/stderr logs under gitignored `backend/.run/`.
+
+### 3.2 Docker Compose (`backend/Dockerfile`, `backend/.dockerignore`, `backend/compose.yml`, `backend/compose.oracle.yml`)
+- **Shared Multi-Stage `backend/Dockerfile`**:
+  - `builder` (`maven:3.9-eclipse-temurin-21`) parameterized with `ARG MODULE_NAME` packages any Spring Boot module JAR with dependency layer caching.
+  - `runtime` (`eclipse-temurin:21-jre-alpine`) runs `/app/app.jar` under a non-root `appuser` and provides `wget` for container `HEALTHCHECK` probes.
+  - `db-migrate` (`maven:3.9-eclipse-temurin-21`) pre-resolves Flyway `12.4.0` + `ojdbc11` plugins at build time and executes one-shot `flyway:migrate` at startup.
+- **Build Context Security** (`backend/.dockerignore`): Excludes `.env`, `.env.*`, `**/target/`, `.run/`, local scripts, and IDE folders from Docker build contexts.
+- **Default Stack (`backend/compose.yml`, project `coursehub-backend`)**: Connects to the host's local Oracle Database via `DOCKER_DATASOURCE_URL` (default `jdbc:oracle:thin:@//host.docker.internal:1521/FREEPDB1`, `extra_hosts: host.docker.internal:host-gateway`) using required credentials from `backend/.env`. Enforces startup ordering: `db-migrate` (`service_completed_successfully`) → `auth`, `users`, `courses` (`service_healthy`) → `api-gateway` (routes via Docker DNS `http://auth:8081`, `http://users:8082`, `http://courses:8083`).
+- **Containerized Oracle Overlay (`backend/compose.oracle.yml`)**: Adds `oracle` (`gvenzl/oracle-free:23-slim`, `ORACLE_RANDOM_PASSWORD=true`, `APP_USER`/`APP_USER_PASSWORD` from `backend/.env`, host port `${ORACLE_DOCKER_PORT:-1522}:1521`, named volume `oracle_data`, `healthcheck.sh`), overrides `SPRING_DATASOURCE_URL` to `jdbc:oracle:thin:@//oracle:1521/FREEPDB1` for `db-migrate` and all DB services, and gates `db-migrate` on `oracle` `service_healthy`.
