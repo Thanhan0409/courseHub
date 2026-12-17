@@ -8,13 +8,15 @@ import com.coursehub.auth.dto.CheckEmailResponse.NextStep;
 import com.coursehub.auth.dto.LoginRequest;
 import com.coursehub.auth.dto.RegisterRequest;
 import com.coursehub.auth.exception.DuplicateEmailException;
-import com.coursehub.auth.exception.InvalidRefreshTokenException;
 import com.coursehub.auth.exception.InvalidCredentialsException;
-import com.coursehub.auth.model.Account;
+import com.coursehub.auth.exception.InvalidRefreshTokenException;
+import com.coursehub.auth.model.UserAccount;
 import com.coursehub.auth.repository.AccountRepository;
-import java.util.UUID;
+import java.time.Clock;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 @Service
 public class AuthService {
@@ -23,13 +25,19 @@ public class AuthService {
     private final PasswordEncoder passwordEncoder;
     private final JwtService jwtService;
     private final RefreshTokenService refreshTokenService;
+    private final Clock clock;
 
-    public AuthService(AccountRepository accountRepository, PasswordEncoder passwordEncoder, JwtService jwtService,
-            RefreshTokenService refreshTokenService) {
+    public AuthService(
+            AccountRepository accountRepository,
+            PasswordEncoder passwordEncoder,
+            JwtService jwtService,
+            RefreshTokenService refreshTokenService,
+            Clock clock) {
         this.accountRepository = accountRepository;
         this.passwordEncoder = passwordEncoder;
         this.jwtService = jwtService;
         this.refreshTokenService = refreshTokenService;
+        this.clock = clock;
     }
 
     public CheckEmailResponse checkEmail(CheckEmailRequest request) {
@@ -38,27 +46,44 @@ public class AuthService {
     }
 
     public AuthResponse register(RegisterRequest request) {
-        Account account = new Account(UUID.randomUUID(), request.email(), request.firstName(), request.lastName(),
-                passwordEncoder.encode(request.password()));
-        if (!accountRepository.saveIfAbsent(account)) {
+        if (accountRepository.findByEmail(request.email()).isPresent()) {
             throw new DuplicateEmailException();
         }
-        return authenticate(account);
+        var account = new UserAccount(
+                request.email(),
+                request.firstName(),
+                request.lastName(),
+                passwordEncoder.encode(request.password()),
+                UserAccount.Role.STUDENT,
+                UserAccount.Status.ACTIVE,
+                clock.instant());
+        UserAccount saved;
+        try {
+            saved = accountRepository.saveAndFlush(account);
+        } catch (DataIntegrityViolationException exception) {
+            if (accountRepository.findByEmail(request.email()).isPresent()) {
+                throw new DuplicateEmailException();
+            }
+            throw exception;
+        }
+        return authenticate(saved);
     }
 
     public AuthResponse login(LoginRequest request) {
-        Account account = accountRepository.findByEmail(request.email())
+        UserAccount account = accountRepository.findByEmail(request.email())
                 .orElseThrow(InvalidCredentialsException::new);
-        if (!passwordEncoder.matches(request.password(), account.passwordHash())) {
+        if (!account.isActive() || !passwordEncoder.matches(request.password(), account.getPasswordHash())) {
             throw new InvalidCredentialsException();
         }
         return authenticate(account);
     }
 
+    @Transactional
     public AuthResponse refresh(String refreshToken) {
-        UUID accountId = refreshTokenService.consume(refreshToken)
+        Long accountId = refreshTokenService.consume(refreshToken)
                 .orElseThrow(InvalidRefreshTokenException::new);
-        Account account = accountRepository.findById(accountId)
+        UserAccount account = accountRepository.findById(accountId)
+                .filter(UserAccount::isActive)
                 .orElseThrow(InvalidRefreshTokenException::new);
         return authenticate(account);
     }
@@ -71,18 +96,24 @@ public class AuthService {
         if (subject == null) {
             throw new InvalidCredentialsException();
         }
-        final UUID id;
+        final Long id;
         try {
-            id = UUID.fromString(subject);
-        } catch (IllegalArgumentException exception) {
+            id = Long.parseLong(subject);
+        } catch (NumberFormatException exception) {
             throw new InvalidCredentialsException();
         }
-        Account account = accountRepository.findById(id).orElseThrow(InvalidCredentialsException::new);
-        return new AccountResponse(account.id(), account.email(), account.firstName(), account.lastName());
+        UserAccount account = accountRepository.findById(id)
+                .filter(UserAccount::isActive)
+                .orElseThrow(InvalidCredentialsException::new);
+        return new AccountResponse(
+                account.getId().toString(),
+                account.getEmail(),
+                account.getFirstName(),
+                account.getLastName());
     }
 
-    private AuthResponse authenticate(Account account) {
-        RefreshTokenService.IssuedToken refreshToken = refreshTokenService.issue(account.id());
+    private AuthResponse authenticate(UserAccount account) {
+        RefreshTokenService.IssuedToken refreshToken = refreshTokenService.issue(account.getId());
         return jwtService.authenticate(account, refreshToken.value(), refreshToken.expiresIn());
     }
 }

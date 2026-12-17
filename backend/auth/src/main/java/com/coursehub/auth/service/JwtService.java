@@ -3,7 +3,7 @@ package com.coursehub.auth.service;
 import com.coursehub.auth.config.JwtConfig;
 import com.coursehub.auth.dto.AccountResponse;
 import com.coursehub.auth.dto.AuthResponse;
-import com.coursehub.auth.model.Account;
+import com.coursehub.auth.model.UserAccount;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.UUID;
@@ -27,18 +27,22 @@ public class JwtService {
         this.clock = clock;
     }
 
-    public AuthResponse authenticate(Account account, String refreshToken, long refreshTokenExpiresIn) {
+    public AuthResponse authenticate(UserAccount account, String refreshToken, long refreshTokenExpiresIn) {
         var now = clock.instant();
         var claims = JwtClaimsSet.builder()
                 .issuer(JwtConfig.ISSUER)
-                .subject(account.id().toString())
+                .subject(account.getId().toString())
                 .issuedAt(now)
                 .expiresAt(now.plus(TOKEN_LIFETIME))
                 .id(UUID.randomUUID().toString())
                 .build();
         var header = JwsHeader.with(SignatureAlgorithm.RS256).build();
         var token = jwtEncoder.encode(JwtEncoderParameters.from(header, claims));
-        var response = new AccountResponse(account.id(), account.email(), account.firstName(), account.lastName());
+        var response = new AccountResponse(
+                account.getId().toString(),
+                account.getEmail(),
+                account.getFirstName(),
+                account.getLastName());
         return new AuthResponse(token.getTokenValue(), refreshToken, "Bearer", TOKEN_LIFETIME.toSeconds(),
                 refreshTokenExpiresIn, response);
     }

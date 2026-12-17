@@ -1,16 +1,10 @@
 package com.coursehub.auth.repository;
 
-import com.coursehub.auth.model.Account;
-
+import com.coursehub.auth.model.UserAccount;
 import java.util.Optional;
-import java.util.UUID;
+import org.springframework.data.jpa.repository.JpaRepository;
 
-public interface AccountRepository {
+public interface AccountRepository extends JpaRepository<UserAccount, Long> {
 
-    Optional<Account> findByEmail(String email);
-
-    Optional<Account> findById(UUID id);
-
-    // Returns false if this email already belongs to an account.
-    boolean saveIfAbsent(Account account);
+    Optional<UserAccount> findByEmail(String email);
 }
