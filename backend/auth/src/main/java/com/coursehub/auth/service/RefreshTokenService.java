@@ -1,5 +1,7 @@
 package com.coursehub.auth.service;
 
+import com.coursehub.auth.model.AuthRefreshToken;
+import com.coursehub.auth.repository.RefreshTokenRepository;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -9,9 +11,8 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.Base64;
 import java.util.Optional;
-import java.util.UUID;
-import java.util.concurrent.ConcurrentHashMap;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 @Service
 public class RefreshTokenService {
@@ -19,38 +20,44 @@ public class RefreshTokenService {
     private static final Duration TOKEN_LIFETIME = Duration.ofDays(7);
     private static final int TOKEN_BYTES = 32;
 
-    private final ConcurrentHashMap<String, StoredToken> tokens = new ConcurrentHashMap<>();
+    private final RefreshTokenRepository refreshTokenRepository;
     private final SecureRandom secureRandom = new SecureRandom();
     private final Clock clock;
 
-    public RefreshTokenService(Clock clock) {
+    public RefreshTokenService(RefreshTokenRepository refreshTokenRepository, Clock clock) {
+        this.refreshTokenRepository = refreshTokenRepository;
         this.clock = clock;
     }
 
-    public IssuedToken issue(UUID accountId) {
+    @Transactional
+    public IssuedToken issue(Long userId) {
         Instant now = clock.instant();
-        tokens.entrySet().removeIf(entry -> !entry.getValue().expiresAt().isAfter(now));
+        refreshTokenRepository.deleteExpiredByUserId(userId, now);
 
         byte[] randomBytes = new byte[TOKEN_BYTES];
         secureRandom.nextBytes(randomBytes);
         String rawToken = Base64.getUrlEncoder().withoutPadding().encodeToString(randomBytes);
         Instant expiresAt = now.plus(TOKEN_LIFETIME);
-        tokens.put(hash(rawToken), new StoredToken(accountId, expiresAt));
+
+        refreshTokenRepository.save(new AuthRefreshToken(userId, hash(rawToken), expiresAt, now));
         return new IssuedToken(rawToken, TOKEN_LIFETIME.toSeconds());
     }
 
-    /** Consume a token exactly once, so only one concurrent refresh can rotate it. */
-    public Optional<UUID> consume(String rawToken) {
-        StoredToken token = tokens.remove(hash(rawToken));
-        if (token == null || !token.expiresAt().isAfter(clock.instant())) {
+    /** Consume a token atomically once, so only one concurrent refresh can rotate it. */
+    @Transactional
+    public Optional<Long> consume(String rawToken) {
+        String tokenHash = hash(rawToken);
+        int consumed = refreshTokenRepository.consumeByTokenHash(tokenHash, clock.instant());
+        if (consumed != 1) {
             return Optional.empty();
         }
-        return Optional.of(token.accountId());
+        return refreshTokenRepository.findByTokenHash(tokenHash).map(AuthRefreshToken::getUserId);
     }
 
     /** Revocation is idempotent to make logout safe to retry. */
+    @Transactional
     public void revoke(String rawToken) {
-        tokens.remove(hash(rawToken));
+        refreshTokenRepository.revokeByTokenHash(hash(rawToken), clock.instant());
     }
 
     private String hash(String token) {
@@ -64,8 +71,5 @@ public class RefreshTokenService {
     }
 
     public record IssuedToken(String value, long expiresIn) {
-    }
-
-    private record StoredToken(UUID accountId, Instant expiresAt) {
     }
 }

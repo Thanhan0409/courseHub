@@ -94,12 +94,13 @@ All JSON POST endpoints expect `Content-Type: application/json`.
 2. **`AccountResponse`** (`AccountResponse.java`)
    ```json
    {
-     "id": "1a5150aa-dad8-4d19-a6e7-848f938503cb",
+     "id": "1",
      "email": "student@example.com",
      "firstName": "An",
      "lastName": "Nguyễn"
    }
    ```
+   - `id` is the stringified numeric `USER_ACCOUNT.USER_ID` from Oracle (`String`).
    - Never includes `password` or `passwordHash`.
 
 3. **`AuthResponse`** (`AuthResponse.java`)
@@ -111,7 +112,7 @@ All JSON POST endpoints expect `Content-Type: application/json`.
      "expiresIn": 900,
      "refreshTokenExpiresIn": 604800,
      "account": {
-       "id": "1a5150aa-dad8-4d19-a6e7-848f938503cb",
+       "id": "1",
        "email": "student@example.com",
        "firstName": "An",
        "lastName": "Nguyễn"
@@ -143,7 +144,7 @@ Verified from `ApiError.java`, `AuthExceptionHandler.java`, `SecurityConfig.java
 | :--- | :--- | :--- | :--- |
 | `400` | `VALIDATION_FAILED` | `AuthExceptionHandler.handleValidation` | `@Valid` constraint failure; `fieldErrors` maps field name → first message (`passwordWithinByteLimit` is remapped to `password`) |
 | `400` | `INVALID_JSON` | `AuthExceptionHandler.handleInvalidJson` | Malformed or missing JSON request body (`HttpMessageNotReadableException`) |
-| `401` | `INVALID_CREDENTIALS` | `AuthExceptionHandler.handleInvalidCredentials` | Wrong email/password on `/login`, or JWT `sub` not matching an existing UUID account on `/me` |
+| `401` | `INVALID_CREDENTIALS` | `AuthExceptionHandler.handleInvalidCredentials` | Wrong email/password or banned account on `/login`, or JWT `sub` not matching an existing active numeric `USER_ID` on `/me` |
 | `401` | `INVALID_REFRESH_TOKEN` | `AuthExceptionHandler.handleInvalidRefreshToken` | Unknown, expired, revoked, or already-rotated refresh token on `/refresh` |
 | `401` | `UNAUTHORIZED` | `SecurityConfig.unauthorized` | Missing, malformed, expired, future `nbf`, bad signature, or wrong-issuer Bearer token (sets `WWW-Authenticate: Bearer`) |
 | `403` | `FORBIDDEN` | `SecurityConfig` accessDeniedHandler | Authenticated request denied access |

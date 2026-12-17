@@ -2,20 +2,26 @@ package com.coursehub.auth;
 
 import com.coursehub.auth.config.JwtConfig;
 import com.coursehub.auth.repository.AccountRepository;
+import com.coursehub.auth.repository.RefreshTokenRepository;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.Base64;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -34,6 +40,8 @@ import static org.junit.jupiter.api.Assertions.*;
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 class AuthFlowTests {
 
+    private final Set<String> createdEmails = ConcurrentHashMap.newKeySet();
+
     @Autowired
     private Environment environment;
     @Autowired
@@ -41,11 +49,21 @@ class AuthFlowTests {
     @Autowired
     private AccountRepository repository;
     @Autowired
+    private RefreshTokenRepository refreshTokenRepository;
+    @Autowired
     private JwtDecoder jwtDecoder;
     @Autowired
     private JwtEncoder jwtEncoder;
     @Autowired
     private Clock clock;
+
+    @AfterEach
+    void cleanUpTestAccounts() {
+        for (String email : createdEmails) {
+            repository.findByEmail(email).ifPresent(repository::delete);
+        }
+        createdEmails.clear();
+    }
 
     @Test
     void emailFirstFlowRegistersLogsInAndAuthenticatesBothTokens() throws Exception {
@@ -87,6 +105,102 @@ class AuthFlowTests {
         assertNotNull(jwt.getId());
         assertFalse(jwt.getClaims().containsKey("password"));
         assertFalse(jwt.getClaims().containsKey("passwordHash"));
+    }
+
+    @Test
+    void refreshRotatesTokenStoresOnlyHashAndRejectsReuse() throws Exception {
+        String email = email();
+        var registration = post("/register", registration(email, "LearnSpring123!"));
+        assertEquals(201, registration.statusCode(), registration.body());
+        var registered = json(registration);
+        String originalRefreshToken = registered.path("refreshToken").asText();
+        Long userId = Long.parseLong(registered.path("account").path("id").asText());
+
+        // Verify Oracle stores only SHA-256 hash, never raw token
+        String expectedOriginalHash = sha256Base64Url(originalRefreshToken);
+        var storedBefore = refreshTokenRepository.findByUserId(userId);
+        assertEquals(1, storedBefore.size());
+        assertNotEquals(originalRefreshToken, storedBefore.get(0).getTokenHash());
+        assertEquals(expectedOriginalHash, storedBefore.get(0).getTokenHash());
+        assertNull(storedBefore.get(0).getRevokedAt());
+
+        // Rotate refresh token
+        var refreshedResponse = post("/refresh", Map.of("refreshToken", originalRefreshToken));
+        assertEquals(200, refreshedResponse.statusCode(), refreshedResponse.body());
+        var refreshed = json(refreshedResponse);
+        assertAuthenticationResponse(refreshed);
+        String rotatedRefreshToken = refreshed.path("refreshToken").asText();
+        assertNotEquals(originalRefreshToken, rotatedRefreshToken);
+        assertEquals(registered.path("account"), refreshed.path("account"));
+        assertEquals(200, getMe("Bearer " + refreshed.path("accessToken").asText()).statusCode());
+
+        // Verify old token is revoked in Oracle and new hashed token is active
+        var oldRow = refreshTokenRepository.findByTokenHash(expectedOriginalHash).orElseThrow();
+        var newRow = refreshTokenRepository.findByTokenHash(sha256Base64Url(rotatedRefreshToken)).orElseThrow();
+        assertNotNull(oldRow.getRevokedAt());
+        assertNull(newRow.getRevokedAt());
+
+        // Reusing old refresh token must fail
+        var reused = post("/refresh", Map.of("refreshToken", originalRefreshToken));
+        assertEquals(401, reused.statusCode(), reused.body());
+        assertEquals("INVALID_REFRESH_TOKEN", json(reused).path("code").asText());
+    }
+
+    @Test
+    void concurrentRefreshAllowsOnlyOneRotation() throws Exception {
+        String email = email();
+        var registration = post("/register", registration(email, "LearnSpring123!"));
+        assertEquals(201, registration.statusCode(), registration.body());
+        String refreshToken = json(registration).path("refreshToken").asText();
+
+        var start = new CountDownLatch(1);
+        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            var first = executor.submit(() -> {
+                assertTrue(start.await(5, TimeUnit.SECONDS));
+                return post("/refresh", Map.of("refreshToken", refreshToken));
+            });
+            var second = executor.submit(() -> {
+                assertTrue(start.await(5, TimeUnit.SECONDS));
+                return post("/refresh", Map.of("refreshToken", refreshToken));
+            });
+            start.countDown();
+            var responses = List.of(first.get(15, TimeUnit.SECONDS), second.get(15, TimeUnit.SECONDS));
+            assertEquals(List.of(200, 401), responses.stream().map(HttpResponse::statusCode).sorted().toList());
+            var loser = responses.stream().filter(r -> r.statusCode() == 401).findFirst().orElseThrow();
+            assertEquals("INVALID_REFRESH_TOKEN", json(loser).path("code").asText());
+            var winner = responses.stream().filter(r -> r.statusCode() == 200).findFirst().orElseThrow();
+            assertEquals(200, getMe("Bearer " + json(winner).path("accessToken").asText()).statusCode());
+        }
+    }
+
+    @Test
+    void logoutRevokesRefreshTokenAndIsIdempotent() throws Exception {
+        String email = email();
+        var registration = post("/register", registration(email, "LearnSpring123!"));
+        assertEquals(201, registration.statusCode(), registration.body());
+        String refreshToken = json(registration).path("refreshToken").asText();
+
+        var firstLogout = post("/logout", Map.of("refreshToken", refreshToken));
+        assertEquals(204, firstLogout.statusCode(), firstLogout.body());
+
+        var stored = refreshTokenRepository.findByTokenHash(sha256Base64Url(refreshToken)).orElseThrow();
+        assertNotNull(stored.getRevokedAt());
+
+        // Retrying logout or revoking an unknown token must stay idempotent
+        assertEquals(204, post("/logout", Map.of("refreshToken", refreshToken)).statusCode());
+        assertEquals(204, post("/logout", Map.of("refreshToken", "non-existent-token")).statusCode());
+
+        // Revoked refresh token cannot refresh anymore
+        var afterLogout = post("/refresh", Map.of("refreshToken", refreshToken));
+        assertEquals(401, afterLogout.statusCode(), afterLogout.body());
+        assertEquals("INVALID_REFRESH_TOKEN", json(afterLogout).path("code").asText());
+    }
+
+    @Test
+    void unknownRefreshTokenIsRejected() throws Exception {
+        var response = post("/refresh", Map.of("refreshToken", "unknown-refresh-token"));
+        assertEquals(401, response.statusCode(), response.body());
+        assertEquals("INVALID_REFRESH_TOKEN", json(response).path("code").asText());
     }
 
     @Test
@@ -135,7 +249,7 @@ class AuthFlowTests {
     void missingMalformedAndBasicAuthenticationAreRejected() throws Exception {
         assertUnauthorized(getMe(null));
         assertUnauthorized(getMe("Bearer invalid-token"));
-        String basic = Base64.getEncoder().encodeToString("user:password".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        String basic = Base64.getEncoder().encodeToString("user:password".getBytes(StandardCharsets.UTF_8));
         assertUnauthorized(getMe("Basic " + basic));
     }
 
@@ -150,6 +264,8 @@ class AuthFlowTests {
             assertTrue(response.body().contains("/api/auth/check-email"));
             assertTrue(response.body().contains("/api/auth/register"));
             assertTrue(response.body().contains("/api/auth/login"));
+            assertTrue(response.body().contains("/api/auth/refresh"));
+            assertTrue(response.body().contains("/api/auth/logout"));
             assertTrue(response.body().contains("/api/auth/me"));
         }
     }
@@ -157,7 +273,7 @@ class AuthFlowTests {
     @Test
     void expiredTokenIsRejectedWithoutWaiting() throws Exception {
         var now = clock.instant();
-        String token = sign(JwtClaimsSet.builder().issuer(JwtConfig.ISSUER).subject(UUID.randomUUID().toString())
+        String token = sign(JwtClaimsSet.builder().issuer(JwtConfig.ISSUER).subject("1")
                 .issuedAt(now.minusSeconds(1800)).expiresAt(now.minusSeconds(1)).build());
         assertUnauthorized(getMe("Bearer " + token));
     }
@@ -165,10 +281,10 @@ class AuthFlowTests {
     @Test
     void wrongIssuerAndFutureNotBeforeAreRejected() throws Exception {
         var now = clock.instant();
-        String issuerToken = sign(JwtClaimsSet.builder().issuer("another-issuer").subject(UUID.randomUUID().toString())
+        String issuerToken = sign(JwtClaimsSet.builder().issuer("another-issuer").subject("1")
                 .issuedAt(now).expiresAt(now.plusSeconds(900)).build());
         assertUnauthorized(getMe("Bearer " + issuerToken));
-        String futureToken = sign(JwtClaimsSet.builder().issuer(JwtConfig.ISSUER).subject(UUID.randomUUID().toString())
+        String futureToken = sign(JwtClaimsSet.builder().issuer(JwtConfig.ISSUER).subject("1")
                 .issuedAt(now).notBefore(now.plusSeconds(300)).expiresAt(now.plusSeconds(900)).build());
         assertUnauthorized(getMe("Bearer " + futureToken));
     }
@@ -186,7 +302,7 @@ class AuthFlowTests {
     @Test
     void tokenMustReferToAnExistingAccount() throws Exception {
         var now = clock.instant();
-        for (String subject : List.of(UUID.randomUUID().toString(), "invalid-id")) {
+        for (String subject : List.of("999999999999", "invalid-id", UUID.randomUUID().toString())) {
             String token = sign(JwtClaimsSet.builder().issuer(JwtConfig.ISSUER).subject(subject)
                     .issuedAt(now).expiresAt(now.plusSeconds(900)).build());
             var response = getMe("Bearer " + token);
@@ -225,8 +341,10 @@ class AuthFlowTests {
 
     private void assertAuthenticationResponse(JsonNode response) {
         assertFalse(response.path("accessToken").asText().isBlank());
+        assertFalse(response.path("refreshToken").asText().isBlank());
         assertEquals("Bearer", response.path("tokenType").asText());
         assertEquals(900, response.path("expiresIn").asLong());
+        assertEquals(604800, response.path("refreshTokenExpiresIn").asLong());
         assertEquals(4, response.path("account").size());
         assertFalse(response.toString().contains("password"));
     }
@@ -242,6 +360,11 @@ class AuthFlowTests {
     private String sign(JwtClaimsSet claims) {
         return jwtEncoder.encode(JwtEncoderParameters.from(
                 JwsHeader.with(SignatureAlgorithm.RS256).build(), claims)).getTokenValue();
+    }
+
+    private String sha256Base64Url(String raw) throws Exception {
+        byte[] digest = MessageDigest.getInstance("SHA-256").digest(raw.getBytes(StandardCharsets.UTF_8));
+        return Base64.getUrlEncoder().withoutPadding().encodeToString(digest);
     }
 
     private HttpResponse<String> post(String path, Map<?, ?> body) throws Exception {
@@ -272,7 +395,9 @@ class AuthFlowTests {
     }
 
     private String email() {
-        return UUID.randomUUID() + "@example.com";
+        String generated = UUID.randomUUID() + "@example.com";
+        createdEmails.add(generated);
+        return generated;
     }
 
     private URI uri(String path) {
