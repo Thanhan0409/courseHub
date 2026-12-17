@@ -1,0 +1,18 @@
+# Ignore local build outputs and runtime artifacts
+**/target/
+.run/
+*.log
+
+# Never send local secrets into Docker build context
+.env
+.env.*
+
+# Ignore local-only scripts, docs, and IDE files
+dev.ps1
+scripts/
+CourseHubDB.sql
+README.md
+.idea/
+.vscode/
+.git/
+.gitignore

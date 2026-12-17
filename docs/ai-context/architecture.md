@@ -69,12 +69,13 @@ CourseHub currently implements a **browser SPA + Servlet API Gateway + Spring Bo
   - `users`: `${USERS_SERVICE_URL:http://localhost:${USERS_PORT:8082}}` for `Path=/api/users/**`
   - `courses`: `${COURSES_SERVICE_URL:http://localhost:${COURSES_PORT:8083}}` for `Path=/api/courses/**`
   - Gateway preserves the exact original path, query string, HTTP method, and request body (verified by `GatewayRoutingTests.java`).
+  - Under Docker Compose (`backend/compose.yml`), `api-gateway` receives container DNS overrides (`AUTH_SERVICE_URL=http://auth:8081`, `USERS_SERVICE_URL=http://users:8082`, `COURSES_SERVICE_URL=http://courses:8083`) and waits for all downstream services to report `service_healthy`.
 - **Service-to-Service Communication**: **None implemented**. No REST client (`RestClient`, `WebClient`, OpenFeign), gRPC, or message broker (Kafka/RabbitMQ) exists in any `pom.xml` or Java source file.
 - **Service Discovery**: **None implemented** (static URLs / environment variables only; no Eureka/Consul).
 
 ### Documentation vs. Implementation Discrepancies Found
-1. **Auth Database Dependency**: `backend/auth/README.md` (line 186) states *"Chưa có database"*, and runtime storage is indeed in-memory (`InMemoryAccountRepository`), **but** `backend/auth/pom.xml` and `backend/auth/src/main/resources/application.properties` include `spring-boot-starter-data-jpa`, `ojdbc11`, and Oracle datasource properties loaded from `backend/.env` (with `spring.jpa.hibernate.ddl-auto=none`), and the 24-table Oracle schema now exists in `backend/db-migration/`.
-2. **Gateway Security**: `backend/README.md` (line 4) mentions the Gateway *"can perform initial JWT checks"*, and the final note says CORS is outside setup. In actual code, `GatewayCorsConfiguration.java` **is** implemented, while Gateway JWT verification is **not** implemented.
+1. **Auth Database Dependency**: `backend/auth` runtime storage is currently in-memory (`InMemoryAccountRepository`), while `backend/auth/pom.xml` and `backend/auth/src/main/resources/application.properties` include `spring-boot-starter-data-jpa`, `ojdbc11`, and Oracle datasource properties loaded from `backend/.env` (with `spring.jpa.hibernate.ddl-auto=none`), and the 24-table Oracle schema exists in `backend/db-migration/`.
+2. **Gateway Security**: `GatewayCorsConfiguration.java` implements CORS for `http://localhost:5173`, while Gateway JWT verification is **not** implemented yet (JWT verification currently runs only in `backend/auth`).
 3. **Auth `/me` Endpoint Usage**: `backend/auth` implements `GET /api/auth/me`, but the frontend does not currently call `/api/auth/me` (user account info is taken from `AuthResponse` and persisted in `localStorage`).
 
 ## 3. Important Design Patterns Identified

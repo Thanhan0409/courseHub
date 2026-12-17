@@ -1,42 +1,71 @@
-# CourseHub frontend
+# CourseHub Frontend
 
-Vue 3 + TypeScript + Vite, with Vue Router and Pinia. Components use Composition API and `<script setup lang="ts">`.
+The CourseHub frontend is a **Vue 3 + TypeScript + Vite** Single Page Application (SPA) powered by **Vue Router 4**, **Pinia 3** (Setup Stores), **Bootstrap 5**, and **`lucide-vue-next`**. Components use Composition API with `<script setup lang="ts">`.
 
-## Run locally
+---
 
-Use Node.js 22.19+ (Node 22 LTS) and npm. If your Node version manager reports that no version is active, select an installed compatible version first.
+## 1. Key Application Areas
 
-```sh
-npm install
-npm run dev
+- **Authentication & Session Management (`/auth`)**: Email-first 3-step login/registration flow, Vietnamese-aware validation, automatic pre-expiry token refresh (60-second buffer), and cross-tab session synchronization via Web Locks API and `storage` events.
+- **Student Workspace (`/student/overview`)**: Protected by Vue Router auth guards (`meta.requiresAuth`), providing learning overview, quick entry into courses/quizzes, teacher onboarding request dialog, and session logout.
+- **Teacher Studio (`/teacher/courses`, `/teacher/courses/:courseId`, `/teacher/courses/:courseId/lessons/:lessonId`)**: Course catalog management (Vietnamese search, status filters, sorting, pagination, KPI summary, publication/review actions), course curriculum & enrolled-student views, and lesson detail management (video, resources, discussion comments, quiz builder).
+- **Quiz Studio & Player (`/quiz`, `/quiz/ai-generator`, `/quiz/editor/:quizId`, `/quiz/:quizId`, `/quiz/:quizId/lobby`, `/quiz/:quizId/play`)**: Interactive quiz discovery, PIN join, AI/PDF quiz generation workflow, 8-slide-type quiz editor, lobby, and live quiz gameplay.
+
+---
+
+## 2. Project Structure & Architecture
+
+The codebase follows a clean layered architecture (`View → Store → Service → Mapper / API Client → DTO / Model`):
+
+```text
+frontend/src/
+├── api/          # Generic fetch httpClient (Bearer header + JSON parsing) & domain API clients
+├── dtos/         # Wire JSON request/response contracts matching backend APIs
+├── mappers/      # Bidirectional mapping between wire DTOs and frontend domain models
+├── models/       # Strongly typed domain models (account, authSession, course, quiz)
+├── services/     # Application services (authService, sessionService)
+├── stores/       # Pinia Setup Stores (auth, teacherCourses, quiz)
+├── router/       # Domain-modular routes (public, auth, student, teacher, quiz) + auth guards
+├── views/        # Role- and domain-organized page components
+├── components/   # Reusable UI components grouped by domain (auth, student, teacher, quiz)
+├── data/         # Local seed/fixture datasets
+└── styles/       # Shared domain stylesheets
 ```
 
-Open the URL printed by Vite. Run commands from the `frontend` directory.
+---
 
-The teacher course-management mock preview is available at `/teacher/courses`; open a course detail at `/teacher/courses/6`. Both routes use local Pinia mock data and bypass session validation, so they do not call the backend. Bootstrap 5 CSS is installed as an npm dependency and imported in `src/main.ts`.
+## 3. Running Locally
 
-## Checks and production build
+Requires **Node.js `22.19+`** (Node 22 LTS) and **npm**.
 
-```sh
-npm run lint
-npm run type-check
-npm run build
-npm run preview
+1. Copy the environment template and configure the API Gateway URL:
+   ```bash
+   cd frontend
+   cp .env.example .env
+   ```
+   ```env
+   VITE_API_BASE_URL=http://localhost:8000
+   ```
+
+2. Install dependencies and start the Vite development server:
+   ```bash
+   npm install
+   npm run dev
+   ```
+
+3. Open **`http://localhost:5173`** in your browser.
+
+---
+
+## 4. Linting, Type Checking & Production Build
+
+Run from the `frontend/` directory:
+
+```bash
+npm run lint        # ESLint across JS, TypeScript, and Vue SFCs
+npm run type-check  # Strict TypeScript checking with vue-tsc
+npm run build       # Type-check and generate production bundle in dist/
+npm run preview     # Preview the production build locally
 ```
 
-`build` checks TypeScript in `.ts` and `.vue` files before generating `dist/`. Use `npm ci` for installation from the committed lockfile in CI.
-
-## Structure
-
-- `src/main.ts`: creates the Vue app and registers Pinia and the router.
-- `src/App.vue`: renders the current route.
-- `src/router/index.ts`: routes, including a not-found page.
-- `src/views/`: page components.
-- `src/stores/`: shared state. The counter is a small starter example, not a CourseHub business feature, and resets on reload.
-- `src/components/teacher/` and `src/views/teacher/`: teacher course-management UI.
-- `src/data/mock-teacher-courses.ts` and `src/stores/teacherCourses.ts`: preview data and local list interactions.
-- `src/style.css`: shared styling.
-
-The entry flow is `index.html` → `src/main.ts` → `App.vue` → router → view. The home view uses a Pinia store to demonstrate reactive state. Backend API integration is added when implementing the relevant features.
-
-Use the **Vue (Official)** editor extension for `.vue` files. When deploying, configure the web server to serve `index.html` for frontend routes because the router uses HTML5 history mode.
+> Use `npm ci` in CI environments for reproducible installs from `package-lock.json`. When deploying the built SPA behind a web server, configure fallback routing to `index.html` for Vue Router's HTML5 history mode.
