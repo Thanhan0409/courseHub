@@ -4,20 +4,21 @@
 
 ## 1. Actual Implemented Architecture
 
-CourseHub currently implements a **browser SPA + Servlet API Gateway + Spring Boot microservices (`auth`, `users`, `courses` with Oracle JPA & JWKS-based JWT/RBAC) + centralized Flyway Oracle migration module** architecture. The Auth vertical slice is connected end-to-end with the frontend, `users` and `courses` implement live Oracle-persisted backend APIs (verified via automated integration tests), the 26-table Oracle schema is managed by `backend/db-migration` (`V1`–`V3`), and Teacher Studio + Quiz Studio on the frontend still run on mock data.
+CourseHub currently implements a **browser SPA + Servlet API Gateway + Spring Boot microservices (`auth`, `users`, `courses` with Oracle JPA & JWKS-based JWT/RBAC) + centralized Flyway Oracle migration module** architecture. The Auth, Teacher Registration (`users`), and Teacher Course Management (`courses`) vertical slices are connected end-to-end with the frontend, the 26-table Oracle schema is managed by `backend/db-migration` (`V1`–`V3`), while Course Curriculum/Students detail tabs and Quiz Studio on the frontend remain mock previews.
 
 ```text
 +-------------------------------------------------------------------+
 | Browser (Vue 3 + TypeScript + Pinia + Vue Router)                 |
 | Origin: http://localhost:5173 (Vite dev server)                   |
 |                                                                   |
-|  [Auth & Student Routes]        [Teacher & Quiz Preview Routes]   |
-|  - /auth, /student/overview     - /teacher/courses/**, /quiz/**   |
-|  - Uses fetch -> Gateway        - meta.mockPreview = true         |
-|  - localStorage + Web Locks     - Local Pinia + static mock data  |
+|  [Auth, Student & Teacher]      [Quiz Preview Routes]             |
+|  - /auth, /student/overview     - /quiz/**                        |
+|  - /teacher/courses/** (RBAC)   - meta.mockPreview = true         |
+|  - fetch -> Gateway (+Bearer)   - Local Pinia + static mock data  |
+|  - localStorage + Web Locks                                       |
 +-----------------------------+-------------------------------------+
                               | HTTP/JSON (CORS allowed for :5173)
-                              | Authorization: Bearer <RS256 JWT> (ready in httpClient)
+                              | Authorization: Bearer <RS256 JWT>
                               v
 +-------------------------------------------------------------------+
 | backend/api-gateway (Port 8000, Spring Cloud Gateway WebMVC)      |
@@ -78,7 +79,7 @@ CourseHub currently implements a **browser SPA + Servlet API Gateway + Spring Bo
 ### Documentation vs. Implementation Discrepancies Found
 1. **Ephemeral JWT Signing Keys**: While `backend/auth` persists accounts (`USER_ACCOUNT`) and hashed refresh tokens (`AUTH_REFRESH_TOKEN`) in Oracle and publishes its public RSA key via `GET /api/auth/.well-known/jwks.json`, `JwtConfig.java` still generates an ephemeral in-memory RSA-2048 keypair at startup (restarting `auth` rotates the `kid` and invalidates active 15-minute access JWTs until clients refresh).
 2. **Gateway Security**: `GatewayCorsConfiguration.java` implements CORS for `http://localhost:5173`, while Gateway JWT verification is **not** implemented (JWT signature, issuer, expiration, and RBAC validation run inside each Resource Server: `auth`, `users`, and `courses`).
-3. **Frontend Wiring Gap**: `GET /api/auth/me`, `backend/users` (`/api/users/me/**`), and `backend/courses` (`/api/courses/categories`, `/api/courses/teacher/**`) are implemented on the backend, but frontend views (`BecomeTeacherDialog.vue`, `TeacherCoursesView.vue`, `TeacherCourseDetailView.vue`) still operate on mock preview state.
+3. **Remaining Unconsumed Read Endpoints**: `GET /api/auth/me`, `GET /api/users/me`, and `GET /api/users/me/teacher-registration` (history list) are implemented on the backend but not yet consumed by the frontend; Teacher Registration (`config` + `POST`) and all `backend/courses` endpoints are now wired end-to-end.
 
 ## 3. Important Design Patterns Identified
 
@@ -98,12 +99,12 @@ CourseHub currently implements a **browser SPA + Servlet API Gateway + Spring Bo
 6. **Injectable `Clock` Bean & UTC JDBC Mapping**: Configured across `auth`, `users`, and `courses` with `hibernate.jdbc.time_zone=UTC` and `hibernate.type.preferred_instant_jdbc_type=TIMESTAMP` for Oracle `TIMESTAMP` columns.
 
 ### Frontend Patterns
-1. **Strict Layered Client Architecture (Auth slice)**:
+1. **Strict Layered Client Architecture (`auth`, `users`, `courses`)**:
    - `views/` → `stores/` (Pinia) → `services/` → `mappers/` + `api/` (`httpClient.ts`) → `dtos/` / `models/`.
-   - Separates wire contracts (`src/dtos/auth.dto.ts`) from domain models (`src/models/*.ts`, where `expiresIn` seconds are converted to epoch timestamps `expiresAt` / `refreshExpiresAt` by `src/mappers/authMapper.ts`).
-2. **Modular Domain Routing + Guard Bypass for Mock Previews** (`src/router/*.ts`): Routes are split by domain (`auth-router.ts`, `student-router.ts`, `teacher-router.ts`, `quiz-router.ts`, `public-router.ts`). `router.beforeEach` enforces `meta.requiresAuth` via `auth.ensureValidSession()`, while explicitly bypassing auth for `meta.mockPreview`.
+   - Separates wire contracts (`src/dtos/*.dto.ts`) from domain models (`src/models/*.ts`, e.g., seconds TTL → epoch timestamps in `authMapper.ts`; backend status/sort enums and 0-based pages → Vietnamese labels and 1-based pages in `courseMapper.ts`).
+2. **Modular Domain Routing + Role Guard & Preview Bypass** (`src/router/*.ts`): Routes are split by domain (`auth-router.ts`, `student-router.ts`, `teacher-router.ts`, `quiz-router.ts`, `public-router.ts`). `router.beforeEach` enforces `meta.requiresAuth` via `auth.ensureValidSession()` and `meta.allowedRoles` (`['TEACHER', 'ADMIN']` on `/teacher/**`), while bypassing auth for `meta.mockPreview` (`/quiz/**`).
 3. **Cross-Tab Session Synchronization & Single-Flight Token Refresh** (`src/stores/auth.ts`):
-   - In-tab deduplication via shared `refreshPromise`.
+   - In-tab deduplication via shared `refreshPromise` (with `refreshSession(force = true)` used right after student-to-teacher upgrade).
    - Cross-tab mutual exclusion via Web Locks API (`navigator.locks.request('coursehub-auth-token-refresh', ...)`).
    - Cross-tab reactivity via `window.addEventListener('storage', ...)` and custom DOM events (`coursehub:auth-session-expired`, `coursehub:auth-session-restored`) bridging the Pinia store and Vue Router without circular imports.
-4. **Mock-First UI Prototyping** (`src/stores/teacherCourses.ts`, `src/data/mock-teacher-courses.ts`, `src/stores/quiz.ts`, `src/data/mock-quizzes.ts`): Teacher Studio and Quiz Studio/Player views operate directly against in-memory reactive Pinia state without an API/service layer yet.
+4. **Mock-First UI Prototyping** (`src/stores/quiz.ts`, `src/data/mock-quizzes.ts`, and preview tabs in `TeacherCourseDetailView.vue` / `TeacherLessonDetailView.vue`): Quiz Studio/Player and course curriculum/students previews remain in-memory until Content, Enrollment, and Quiz backend services exist.
