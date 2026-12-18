@@ -34,8 +34,11 @@ frontend/
     │   ├── authFlow.ts          # AuthNextStep, CheckedEmail
     │   ├── authSession.ts       # AuthSession (tokens + expiresAt/refreshExpiresAt + Account)
     │   ├── teacherRegistration.ts # TeacherRegistrationConfig, TeacherRegistration, TeacherRegistrationInput
-    │   ├── course.ts            # Course, CourseStatus, CourseCategory, CourseSummary, CourseFormInput, preview types
+    │   ├── course.ts            # Course, CourseStatus, CourseCategory, CourseSummary, CourseFormInput, EnrolledStudent
+    │   ├── chapter.ts           # Chapter, Lesson, LessonResource, LessonMediaKind, LessonResourceProvider, form inputs
     │   └── quiz.ts              # QuizItem, QuizSlide (8 types), QuizSettings, QuizLobbyPlayer, QuizAnswerRecord
+    ├── utils/
+    │   └── lessonMedia.ts       # YouTube URL parser/embed builder, URL/blob checks, file size & provider label helpers
     ├── services/                # Application service layer
     │   ├── authService.ts       # Orchestrates authApi + authMapper
     │   ├── userService.ts       # Orchestrates userApi + userMapper
@@ -46,7 +49,8 @@ frontend/
     │   ├── counter.ts           # Starter example store (used only by HomeView.vue)
     │   ├── quiz.ts              # Client-side mock quiz library, editor, lobby, and play state
     │   ├── teacherRegistration.ts # Live teacher registration config & 0 VND role-upgrade store
-    │   └── teacherCourses.ts    # Live server-driven teacher course list, detail, categories, CRUD & lifecycle store
+    │   ├── teacherCourses.ts    # Live server-driven teacher course list, detail, categories, CRUD & lifecycle store
+    │   └── teacherChapters.ts   # Client-side chapter/lesson/resource builder store persisted per courseId in localStorage
     ├── router/                  # Modular route definitions + global navigation guard
     │   ├── index.ts             # Router setup, beforeEach auth + allowedRoles guard, session event listeners
     │   ├── auth-router.ts       # /auth
@@ -61,7 +65,8 @@ frontend/
     ├── styles/                  # Shared non-scoped stylesheets for teacher & quiz pages
     │   ├── quiz.css
     │   ├── teacher-courses.css
-    │   └── teacher-course-detail.css
+    │   ├── teacher-course-detail.css
+    │   └── teacher-chapters.css
     ├── views/                   # Route-level page components
     │   ├── HomeView.vue
     │   ├── NotFoundView.vue
@@ -93,6 +98,13 @@ frontend/
         └── teacher/
             ├── TeacherSidebar.vue
             ├── TeacherTopbar.vue (switch-to-student pill, light/dark toggle, avatar dropdown menu)
+            ├── chapters/
+            │   ├── CourseChaptersPanel.vue (chapter/lesson CRUD, search, drag-drop, stats, review readiness)
+            │   ├── ChapterAccordionCard.vue (collapsible chapter card with draggable lessons & quick actions)
+            │   ├── ChapterFormDialog.vue (create/rename chapter dialog)
+            │   ├── LessonFormDialog.vue (create/edit lesson dialog with objectives, preview toggle & media)
+            │   ├── LessonResourceEditor.vue (YouTube/Cloudinary-preview/External video & document attachments)
+            │   └── LessonVideoPlayer.vue (custom YouTube-style video player with quality & playback speed menus)
             └── courses/
                 ├── CourseFormDialog.vue (reusable create/edit course dialog)
                 ├── CoursePagination.vue (numbered pagination with first/prev/next/last & ellipsis)
@@ -136,7 +148,7 @@ Follows a clean unidirectional layering:
 | `/student/overview` | `student-overview` | `StudentOverviewView.vue` (lazy) | `requiresAuth: true` — redirects to `auth` if session invalid |
 | `/teacher/courses` | `teacher-courses` | `TeacherCoursesView.vue` (lazy) | `requiresAuth: true`, `allowedRoles: ['TEACHER', 'ADMIN']` — redirects non-teachers to `student-overview?teacherRequired=1` |
 | `/teacher/courses/:courseId` | `teacher-course-detail` | `TeacherCourseDetailView.vue` (lazy) | `requiresAuth: true`, `allowedRoles: ['TEACHER', 'ADMIN']` |
-| `/teacher/courses/:courseId/lessons/:lessonId` | `teacher-lesson-detail-preview` | `TeacherLessonDetailView.vue` (lazy) | Inherits `requiresAuth: true`, `allowedRoles: ['TEACHER', 'ADMIN']` (lesson editor content remains local preview) |
+| `/teacher/courses/:courseId/lessons/:lessonId` | `teacher-lesson-detail` | `TeacherLessonDetailView.vue` (lazy) | Inherits `requiresAuth: true`, `allowedRoles: ['TEACHER', 'ADMIN']` (reads live course + `useTeacherChaptersStore` chapter/lesson state) |
 | `/quiz` | `quiz-hub` | `QuizHubView.vue` (lazy) | `mockPreview: true` — **bypasses auth check** |
 | `/quiz/ai-generator` | `quiz-ai-generator` | `QuizAiGeneratorView.vue` (lazy) | `mockPreview: true` — **bypasses auth check** |
 | `/quiz/editor/:quizId` | `quiz-editor` | `QuizEditorView.vue` (lazy) | `mockPreview: true` — **bypasses auth check** |
@@ -165,13 +177,13 @@ Follows a clean unidirectional layering:
 4. For `TEACHER`/`ADMIN` accounts (`auth.isTeacher`), `StudentOverviewView.vue` shows direct CTAs into `/teacher/courses` (*Teacher Studio*).
 5. Clicking *"Đăng xuất"* calls `auth.logout()` (clears `localStorage`/timer immediately and fires best-effort `POST /api/auth/logout` with the refresh token) and redirects to `/auth`.
 
-### Flow C: Teacher Course Management (`/teacher/courses/**` — Live Courses API + Empty Content/Enrollment States)
-1. **Course List (`TeacherCoursesView.vue`)**: Protected by `requiresAuth: true` and `allowedRoles: ['TEACHER', 'ADMIN']`. Uses `TeacherTopbar.vue` (switch to student view, light/dark mode toggle, avatar dropdown) and `useTeacherCoursesStore` connected to `GET /api/courses/categories` and `GET /api/courses/teacher` (debounced search `q`, status filter, sort, numbered pagination via `CoursePagination.vue`, live `summary` KPIs in `CoursesSummary.vue`). Row action popovers are rendered via `<Teleport to="body">` with fixed viewport positioning to prevent table overflow clipping. Supports creating & editing courses via `CourseFormDialog.vue` (`POST`/`PUT`), deleting drafts (`DELETE`), hiding/unhiding, and enforcing the minimum-2-lessons review readiness alert before submission.
-2. **Course Detail (`TeacherCourseDetailView.vue`)**: Uses `TeacherTopbar.vue` and loads live course detail from `GET /api/courses/teacher/{courseId}` (survives page reload) with full edit, hide, unhide, and draft deletion. Displays 3 tabs:
-   - *Tổng quan*: Concise hero banner + full `pre-line` formatted `description`, category tags, and a 4-item publish readiness checklist highlighting the minimum 2 lessons requirement.
-   - *Nội dung khóa học*: Live empty state (all mock chapters/lessons removed) with a minimum-2-lessons alert pending `Content Service`.
-   - *Học viên*: Live empty state (0 students, all mock learners removed) pending `Enrollment Service`.
-3. **Lesson Detail (`TeacherLessonDetailView.vue`)**: Standalone preview-only lesson editor route (no `Content Service` API yet).
+### Flow C: Teacher Course, Chapter & Lesson Management (`/teacher/courses/**` — Live Courses API + Local Chapter/Lesson Builder)
+1. **Course List (`TeacherCoursesView.vue`)**: Protected by `requiresAuth: true` and `allowedRoles: ['TEACHER', 'ADMIN']`. Uses `TeacherTopbar.vue` (switch to student view, light/dark mode toggle, avatar dropdown) and `useTeacherCoursesStore` connected to `GET /api/courses/categories` and `GET /api/courses/teacher` (debounced search `q`, status filter, sort, numbered pagination via `CoursePagination.vue`, live `summary` KPIs in `CoursesSummary.vue`). Row action popovers are rendered via `<Teleport to="body">` with fixed viewport positioning to prevent table overflow clipping. Supports creating & editing courses via `CourseFormDialog.vue` (`POST`/`PUT`), deleting drafts (`DELETE`), hiding/unhiding, and checking lesson counts from `useTeacherChaptersStore` against the minimum-2-lessons review readiness rule before submission.
+2. **Course Detail (`TeacherCourseDetailView.vue`)**: Uses `TeacherTopbar.vue` and loads live course detail from `GET /api/courses/teacher/{courseId}` (survives page reload) with full edit, hide, unhide, and draft deletion. Displays 3 tabs (supports `?tab=content|students` deep link):
+   - *Tổng quan*: Concise hero banner + full `pre-line` formatted `description`, category tags, and a 4-item publish readiness checklist dynamically reflecting lesson count from `useTeacherChaptersStore`.
+   - *Nội dung khóa học*: Renders `CourseChaptersPanel.vue` backed by `useTeacherChaptersStore` (`localStorage['coursehub.teacher.chapters.v1']`), supporting Chapter CRUD, Lesson CRUD, lesson duplication, drag-and-drop & up/down reordering (within and across chapters), YouTube/Cloudinary-preview/External video attachment, multi-document attachments, search, expand/collapse all, and read-only lock when `statusCode === 'PENDING'`.
+   - *Học viên*: Live empty state (0 students) pending `Enrollment Service`.
+3. **Lesson Detail (`TeacherLessonDetailView.vue`)**: Uses `TeacherTopbar.vue` and shared Light/Dark `--ts-*` theme tokens. Loads course metadata from `useTeacherCoursesStore` and chapter/lesson/resource data from `useTeacherChaptersStore`, renders real YouTube embeds / HTML5 `<video>` previews, `pre-line` descriptions, learning objectives, downloadable/external documents, chapter-lesson outline navigation with prev/next controls, and in-place editing/creation via `LessonFormDialog.vue`.
 4. **Sidebar (`TeacherSidebar.vue`)**: Displays live `auth.account` name, initials, role, and logout action, plus navigation to `/teacher/courses` and `/quiz`.
 
 ### Flow D: Quiz Studio & Player Preview (`/quiz/**` — Mock Only)
