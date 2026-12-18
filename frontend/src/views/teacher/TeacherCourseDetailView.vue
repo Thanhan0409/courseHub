@@ -13,7 +13,6 @@ import {
   Eye,
   EyeOff,
   FileText,
-  Layers,
   RefreshCw,
   Trash2,
   Users,
@@ -23,10 +22,13 @@ import TeacherSidebar from '../../components/teacher/TeacherSidebar.vue'
 import TeacherTopbar from '../../components/teacher/TeacherTopbar.vue'
 import CourseStatusBadge from '../../components/teacher/courses/CourseStatusBadge.vue'
 import CourseFormDialog from '../../components/teacher/courses/CourseFormDialog.vue'
+import CourseChaptersPanel from '../../components/teacher/chapters/CourseChaptersPanel.vue'
 import { useTeacherCoursesStore } from '../../stores/teacherCourses'
-import type { CourseFormInput, CourseSection, EnrolledStudent } from '../../models/course'
+import { useTeacherChaptersStore } from '../../stores/teacherChapters'
+import type { CourseFormInput, EnrolledStudent } from '../../models/course'
 import '../../styles/teacher-courses.css'
 import '../../styles/teacher-course-detail.css'
+import '../../styles/teacher-chapters.css'
 
 type DetailConfirmKind = 'submit' | 'hide' | 'unhide' | 'delete'
 
@@ -35,14 +37,16 @@ const MIN_LESSONS_FOR_REVIEW = 2
 const route = useRoute()
 const router = useRouter()
 const store = useTeacherCoursesStore()
+const chaptersStore = useTeacherChaptersStore()
 const sidebarOpen = ref(false)
-const activeTab = ref<'overview' | 'content' | 'students'>('overview')
+const activeTab = ref<'overview' | 'content' | 'students'>(
+  route.query.tab === 'content' ? 'content' : route.query.tab === 'students' ? 'students' : 'overview',
+)
 const editDialogOpen = ref(false)
 const confirmKind = ref<DetailConfirmKind | null>(null)
 const reviewBlockedOpen = ref(false)
 
-// Live curriculum & enrollment lists (empty until Content & Enrollment services are integrated).
-const sections = ref<CourseSection[]>([])
+// Enrollment list remains empty until Enrollment Service is integrated.
 const students = ref<EnrolledStudent[]>([])
 
 const courseId = computed(() => Number(route.params.courseId))
@@ -52,7 +56,9 @@ const course = computed(() => {
 })
 
 const totalLessons = computed(() =>
-  sections.value.reduce((sum, section) => sum + section.lessons.length, 0),
+  Number.isFinite(courseId.value) && courseId.value > 0
+    ? chaptersStore.getLessonCount(courseId.value)
+    : 0,
 )
 
 const hasEnoughLessons = computed(() => totalLessons.value >= MIN_LESSONS_FOR_REVIEW)
@@ -473,33 +479,11 @@ function setActiveTab(tab: 'overview' | 'content' | 'students') {
         </section>
 
         <section v-else-if="activeTab === 'content'" class="content-panel tab-panel">
-          <div class="panel-toolbar">
-            <div>
-              <span class="section-kicker">Lộ trình học tập</span>
-              <h2>Nội dung khóa học</h2>
-              <p>{{ sections.length }} chương · {{ totalLessons }} bài học</p>
-            </div>
-          </div>
-
-          <div v-if="!hasEnoughLessons" class="warning-banner" role="status">
-            <AlertTriangle :size="18" />
-            <div>
-              <strong>Chưa đủ số bài học tối thiểu ({{ totalLessons }}/{{ MIN_LESSONS_FOR_REVIEW }})</strong>
-              <span>
-                Theo nghiệp vụ của CourseHub, mỗi khóa học cần tối thiểu <strong>{{ MIN_LESSONS_FOR_REVIEW }} bài học</strong> trước khi gửi phê duyệt.
-              </span>
-            </div>
-          </div>
-
-          <div class="empty-panel-box">
-            <div class="empty-panel-icon">
-              <Layers :size="26" />
-            </div>
-            <h3>Khóa học chưa có chương và bài học nào</h3>
-            <p>
-              Toàn bộ dữ liệu mẫu đã được gỡ bỏ. Tính năng tạo chương, tải video/tài liệu và quản lý bài học sẽ được mở khóa ngay khi tích hợp <strong>Content Service</strong>.
-            </p>
-          </div>
+          <CourseChaptersPanel
+            :course-id="course.id"
+            :readonly="course.statusCode === 'PENDING'"
+            :min-lessons-for-review="MIN_LESSONS_FOR_REVIEW"
+          />
         </section>
 
         <section v-else class="learners-panel tab-panel">

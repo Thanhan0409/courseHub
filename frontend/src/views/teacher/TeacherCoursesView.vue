@@ -28,6 +28,7 @@ import CoursePagination from '../../components/teacher/courses/CoursePagination.
 import CourseFormDialog from '../../components/teacher/courses/CourseFormDialog.vue'
 import { useAuthStore } from '../../stores/auth'
 import { useTeacherCoursesStore } from '../../stores/teacherCourses'
+import { useTeacherChaptersStore } from '../../stores/teacherChapters'
 import type { Course, CourseFormInput, CourseSort, CourseStatusFilter } from '../../models/course'
 import '../../styles/teacher-courses.css'
 
@@ -37,6 +38,7 @@ const MIN_LESSONS_FOR_REVIEW = 2
 
 const auth = useAuthStore()
 const store = useTeacherCoursesStore()
+const chaptersStore = useTeacherChaptersStore()
 const router = useRouter()
 const sidebarOpen = ref(false)
 const formDialogOpen = ref(false)
@@ -279,9 +281,11 @@ function askForConfirmation(course: Course, kind: ConfirmActionKind) {
   store.clearError()
 
   if (kind === 'submit') {
-    // Content Service is not yet implemented, so every course currently has 0 lessons (< 2 required).
-    reviewBlockedCourse.value = course
-    return
+    const lessonCount = chaptersStore.getLessonCount(course.id)
+    if (lessonCount < MIN_LESSONS_FOR_REVIEW) {
+      reviewBlockedCourse.value = course
+      return
+    }
   }
 
   confirmCourse.value = course
@@ -316,10 +320,14 @@ async function executeConfirmedAction() {
   }
 }
 
-async function openCourseDetail(courseId: number) {
+async function openCourseDetail(courseId: number, openContentTab = false) {
   closeFloatingMenu()
   reviewBlockedCourse.value = null
-  await router.push({ name: 'teacher-course-detail', params: { courseId } })
+  await router.push({
+    name: 'teacher-course-detail',
+    params: { courseId },
+    ...(openContentTab ? { query: { tab: 'content' } } : {}),
+  })
 }
 </script>
 
@@ -607,17 +615,18 @@ async function openCourseDetail(courseId: number) {
         </p>
         <div class="dialog-warning-box">
           <strong>Yêu cầu bắt buộc: Tối thiểu {{ MIN_LESSONS_FOR_REVIEW }} bài học</strong>
-          Hiện khóa học có <strong>0 / {{ MIN_LESSONS_FOR_REVIEW }} bài học</strong>. Vui lòng tạo đủ ít nhất
-          {{ MIN_LESSONS_FOR_REVIEW }} bài học trong mục <em>Nội dung khóa học</em> trước khi gửi duyệt.
+          Hiện khóa học có
+          <strong>{{ chaptersStore.getLessonCount(reviewBlockedCourse.id) }} / {{ MIN_LESSONS_FOR_REVIEW }} bài học</strong>.
+          Vui lòng tạo đủ ít nhất {{ MIN_LESSONS_FOR_REVIEW }} bài học trong mục <em>Nội dung khóa học</em> trước khi gửi duyệt.
         </div>
         <div class="dialog-actions">
           <button class="btn ghost-btn" type="button" @click="reviewBlockedCourse = null">Đóng</button>
           <button
             class="btn primary-btn"
             type="button"
-            @click="openCourseDetail(reviewBlockedCourse.id)"
+            @click="openCourseDetail(reviewBlockedCourse.id, true)"
           >
-            Xem chi tiết khóa học
+            Thêm bài học ngay
           </button>
         </div>
       </div>
