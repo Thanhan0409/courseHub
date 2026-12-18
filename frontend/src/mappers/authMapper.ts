@@ -16,6 +16,7 @@ export function toAuthSession(response: AuthResponseDto, receivedAt = Date.now()
     email: response.account.email,
     firstName: response.account.firstName,
     lastName: response.account.lastName,
+    role: response.account.role,
   }
 
   return {
