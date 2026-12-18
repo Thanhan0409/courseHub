@@ -1,6 +1,8 @@
 package com.coursehub.auth.config;
 
+import com.nimbusds.jose.JWSAlgorithm;
 import com.nimbusds.jose.jwk.JWKSet;
+import com.nimbusds.jose.jwk.KeyUse;
 import com.nimbusds.jose.jwk.RSAKey;
 import com.nimbusds.jose.jwk.source.ImmutableJWKSet;
 import java.security.KeyPair;
@@ -40,12 +42,23 @@ public class JwtConfig {
     }
 
     @Bean
-    public JwtEncoder jwtEncoder(KeyPair jwtKeyPair) {
-        var key = new RSAKey.Builder((RSAPublicKey) jwtKeyPair.getPublic())
+    public RSAKey rsaJwk(KeyPair jwtKeyPair) {
+        return new RSAKey.Builder((RSAPublicKey) jwtKeyPair.getPublic())
                 .privateKey((RSAPrivateKey) jwtKeyPair.getPrivate())
+                .keyUse(KeyUse.SIGNATURE)
+                .algorithm(JWSAlgorithm.RS256)
                 .keyID(UUID.randomUUID().toString())
                 .build();
-        return new NimbusJwtEncoder(new ImmutableJWKSet<>(new JWKSet(key)));
+    }
+
+    @Bean
+    public JWKSet jwkSet(RSAKey rsaJwk) {
+        return new JWKSet(rsaJwk);
+    }
+
+    @Bean
+    public JwtEncoder jwtEncoder(JWKSet jwkSet) {
+        return new NimbusJwtEncoder(new ImmutableJWKSet<>(jwkSet));
     }
 
     @Bean
