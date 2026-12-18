@@ -74,20 +74,6 @@ export interface CourseFormInput {
   thumbnailUrl: string
 }
 
-export interface CourseLesson {
-  id: number
-  title: string
-  type: 'Video' | 'Tài liệu' | 'Quiz'
-  duration?: string
-  preview?: boolean
-}
-
-export interface CourseSection {
-  id: number
-  title: string
-  lessons: CourseLesson[]
-}
-
 export interface EnrolledStudent {
   id: number
   name: string
