@@ -17,7 +17,7 @@ export const teacherRoutes: RouteRecordRaw[] = [
       },
       {
         path: 'courses/:courseId/lessons/:lessonId',
-        name: 'teacher-lesson-detail-preview',
+        name: 'teacher-lesson-detail',
         component: () => import('../views/teacher/TeacherLessonDetailView.vue'),
       },
     ],
