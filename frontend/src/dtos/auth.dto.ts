@@ -21,11 +21,14 @@ export interface RegisterRequestDto {
   password: string
 }
 
+export type AccountRoleDto = 'STUDENT' | 'TEACHER' | 'ADMIN'
+
 export interface AccountResponseDto {
   id: string
   email: string
   firstName: string
   lastName: string
+  role: AccountRoleDto
 }
 
 export interface AuthResponseDto {

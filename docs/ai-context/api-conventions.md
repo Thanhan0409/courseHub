@@ -53,9 +53,9 @@ Base path: `/api/users` (`backend/users/src/main/java/com/coursehub/users/contro
 | Method | Path | Auth Required | Request DTO | Success Status & Response DTO | Frontend Consumed? |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | `GET` | `/api/users/me` | Bearer JWT (any role) | None | `200 OK` → `UserProfileResponse` | **No** |
-| `GET` | `/api/users/me/teacher-registration/config` | Bearer JWT (any role) | None | `200 OK` → `TeacherRegistrationConfigResponse` (`feeAmount: 0`, `currency: "VND"`, `paymentRequired`, `currentRole`, `eligible`) | **No** |
+| `GET` | `/api/users/me/teacher-registration/config` | Bearer JWT (any role) | None | `200 OK` → `TeacherRegistrationConfigResponse` (`feeAmount: 0`, `currency: "VND"`, `paymentRequired`, `currentRole`, `eligible`) | Yes (`userApi.getTeacherRegistrationConfig`) |
 | `GET` | `/api/users/me/teacher-registration` | Bearer JWT (any role) | None | `200 OK` → `List<TeacherRegistrationResponse>` | **No** |
-| `POST` | `/api/users/me/teacher-registration` | Bearer JWT (`STUDENT`, `ACTIVE`) | `TeacherRegistrationRequest` (`expertise`, `motivation`) | `201 Created` → `TeacherRegistrationResponse` (`status: "COMPLETED"`, `paymentStatus: "FREE_WAIVED"`, `newRole: "TEACHER"`); client then calls `POST /api/auth/refresh` for updated JWT role | **No** (`BecomeTeacherDialog.vue` not yet wired) |
+| `POST` | `/api/users/me/teacher-registration` | Bearer JWT (`STUDENT`, `ACTIVE`) | `TeacherRegistrationRequest` (`expertise`, `motivation`) | `201 Created` → `TeacherRegistrationResponse` (`status: "COMPLETED"`, `paymentStatus: "FREE_WAIVED"`, `newRole: "TEACHER"`); client then calls `POST /api/auth/refresh` for updated JWT role | Yes (`userApi.registerTeacher` + forced `auth.refreshSession(true)`) |
 
 ---
 
@@ -65,15 +65,15 @@ Base paths: `/api/courses/categories` (`CategoryController.java`) and `/api/cour
 
 | Method | Path | Auth Required | Request DTO / Query Params | Success Status & Response DTO | Frontend Consumed? |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| `GET` | `/api/courses/categories` | None (`permitAll`) | None | `200 OK` → `List<CategoryResponse>` (18 seeded categories) | **No** |
-| `POST` | `/api/courses/teacher` | Bearer JWT (`TEACHER` or `ADMIN`) | `CourseRequest` (`courseName`, `description`, `price >= 0`, `categoryIds`, optional `thumbnail`) | `201 Created` → `CourseResponse` (`status: "DRAFT"`) | **No** |
-| `GET` | `/api/courses/teacher` | Bearer JWT (`TEACHER` or `ADMIN`) | Query: `q`, `status`, `sort` (`updated_desc` \| `updated_asc` \| `name_asc`), `page` (0-based), `size` (1–50) | `200 OK` → `TeacherCoursePageResponse` (`items`, pagination, `summary`) | **No** |
-| `GET` | `/api/courses/teacher/{courseId}` | Bearer JWT (`TEACHER` or `ADMIN`, owner only) | Path: `courseId` | `200 OK` → `CourseResponse` (includes `categories`, `thumbnail`, `latestReview`) | **No** |
-| `PUT` | `/api/courses/teacher/{courseId}` | Bearer JWT (`TEACHER` or `ADMIN`, owner only; blocked while `PENDING`) | `CourseRequest` | `200 OK` → `CourseResponse` | **No** |
-| `DELETE` | `/api/courses/teacher/{courseId}` | Bearer JWT (`TEACHER` or `ADMIN`, owner only; `DRAFT` only) | Path: `courseId` | `204 No Content` | **No** |
-| `POST` | `/api/courses/teacher/{courseId}/submit` | Bearer JWT (`TEACHER` or `ADMIN`, owner only; `DRAFT`/`REJECTED` only) | Path: `courseId` | `200 OK` → `CourseResponse` (`status: "PENDING"`, inserts `COURSE_REVIEW`) | **No** |
-| `POST` | `/api/courses/teacher/{courseId}/hide` | Bearer JWT (`TEACHER` or `ADMIN`, owner only; `PUBLISHED` only) | Path: `courseId` | `200 OK` → `CourseResponse` (`status: "HIDDEN"`) | **No** |
-| `POST` | `/api/courses/teacher/{courseId}/unhide` | Bearer JWT (`TEACHER` or `ADMIN`, owner only; `HIDDEN` only) | Path: `courseId` | `200 OK` → `CourseResponse` (`status: "PUBLISHED"`) | **No** |
+| `GET` | `/api/courses/categories` | None (`permitAll`) | None | `200 OK` → `List<CategoryResponse>` (18 seeded categories) | Yes (`courseApi.listCategories`) |
+| `POST` | `/api/courses/teacher` | Bearer JWT (`TEACHER` or `ADMIN`) | `CourseRequest` (`courseName`, `description`, `price >= 0`, `categoryIds`, optional `thumbnail`) | `201 Created` → `CourseResponse` (`status: "DRAFT"`) | Yes (`courseApi.createTeacherCourse`) |
+| `GET` | `/api/courses/teacher` | Bearer JWT (`TEACHER` or `ADMIN`) | Query: `q`, `status`, `sort` (`updated_desc` \| `updated_asc` \| `name_asc`), `page` (0-based), `size` (1–50) | `200 OK` → `TeacherCoursePageResponse` (`items`, pagination, `summary`) | Yes (`courseApi.listTeacherCourses`) |
+| `GET` | `/api/courses/teacher/{courseId}` | Bearer JWT (`TEACHER` or `ADMIN`, owner only) | Path: `courseId` | `200 OK` → `CourseResponse` (includes `categories`, `thumbnail`, `latestReview`) | Yes (`courseApi.getTeacherCourse`) |
+| `PUT` | `/api/courses/teacher/{courseId}` | Bearer JWT (`TEACHER` or `ADMIN`, owner only; blocked while `PENDING`) | `CourseRequest` | `200 OK` → `CourseResponse` | Yes (`courseApi.updateTeacherCourse`) |
+| `DELETE` | `/api/courses/teacher/{courseId}` | Bearer JWT (`TEACHER` or `ADMIN`, owner only; `DRAFT` only) | Path: `courseId` | `204 No Content` | Yes (`courseApi.deleteTeacherCourse`) |
+| `POST` | `/api/courses/teacher/{courseId}/submit` | Bearer JWT (`TEACHER` or `ADMIN`, owner only; `DRAFT`/`REJECTED` only) | Path: `courseId` | `200 OK` → `CourseResponse` (`status: "PENDING"`, inserts `COURSE_REVIEW`) | Yes (`courseApi.submitTeacherCourse`) |
+| `POST` | `/api/courses/teacher/{courseId}/hide` | Bearer JWT (`TEACHER` or `ADMIN`, owner only; `PUBLISHED` only) | Path: `courseId` | `200 OK` → `CourseResponse` (`status: "HIDDEN"`) | Yes (`courseApi.hideTeacherCourse`) |
+| `POST` | `/api/courses/teacher/{courseId}/unhide` | Bearer JWT (`TEACHER` or `ADMIN`, owner only; `HIDDEN` only) | Path: `courseId` | `200 OK` → `CourseResponse` (`status: "PUBLISHED"`) | Yes (`courseApi.unhideTeacherCourse`) |
 
 ---
 
@@ -206,4 +206,3 @@ Verified from `ApiError.java`, `AuthExceptionHandler.java`, `SecurityConfig.java
 - Password reset request & confirm endpoints (`ForgotPasswordDialog.vue` — not implemented).
 - Google OAuth login endpoint (`AuthView.vue` — not implemented).
 - Public student course catalog (`GET /api/courses`), admin course review (`approve`/`reject`), curriculum (`Content Service`), enrollment, payment, and quiz APIs — not implemented yet.
-- Frontend integration for already-implemented backend endpoints (`BecomeTeacherDialog.vue` → `/api/users/me/teacher-registration`; Teacher Studio views → `/api/courses/teacher/**`).

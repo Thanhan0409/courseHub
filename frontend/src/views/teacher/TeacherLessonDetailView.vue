@@ -133,7 +133,7 @@ function lessonIcon(type: LessonType) {
       <div class="lesson-wrap">
         <div class="lesson-breadcrumb">
           <button class="lesson-mobile-menu d-lg-none" aria-label="Mở menu" @click="sidebarOpen = true"><Menu :size="19" /></button>
-          <RouterLink :to="{ name: 'teacher-course-detail-preview', params: { courseId: course.id } }"><ChevronLeft :size="15" /> Quay lại khóa học</RouterLink>
+          <RouterLink :to="{ name: 'teacher-course-detail', params: { courseId: course.id } }"><ChevronLeft :size="15" /> Quay lại khóa học</RouterLink>
           <span>/</span><span>{{ course.title }}</span><span>/</span><strong>Bài {{ lessonNumber }}</strong>
         </div>
 

@@ -1,6 +1,12 @@
+import type { AccountRole } from '../models/account'
 import type { AuthSession } from '../models/authSession'
 
 const SESSION_KEY = 'coursehub.auth.session'
+const VALID_ROLES: ReadonlySet<AccountRole> = new Set(['STUDENT', 'TEACHER', 'ADMIN'])
+
+function isAccountRole(value: unknown): value is AccountRole {
+  return typeof value === 'string' && VALID_ROLES.has(value as AccountRole)
+}
 
 function getLocalStorage(): Storage | null {
   try {
@@ -31,7 +37,8 @@ function isAuthSession(value: unknown): value is AuthSession {
     && typeof session.account.id === 'string'
     && typeof session.account.email === 'string'
     && typeof session.account.firstName === 'string'
-    && typeof session.account.lastName === 'string',
+    && typeof session.account.lastName === 'string'
+    && isAccountRole(session.account.role),
   )
 }
 

@@ -1,118 +1,239 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
-import { BarChart3, BookOpen, Check, ChevronLeft, ChevronRight, CircleHelp, FileText, Menu, MoreHorizontal, Plus, Search, Users, Video, XCircle } from 'lucide-vue-next'
+import {
+  AlertCircle,
+  AlertTriangle,
+  BookOpen,
+  Check,
+  CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
+  ClipboardCheck,
+  Eye,
+  EyeOff,
+  FileText,
+  Layers,
+  RefreshCw,
+  Trash2,
+  Users,
+  XCircle,
+} from 'lucide-vue-next'
 import TeacherSidebar from '../../components/teacher/TeacherSidebar.vue'
+import TeacherTopbar from '../../components/teacher/TeacherTopbar.vue'
 import CourseStatusBadge from '../../components/teacher/courses/CourseStatusBadge.vue'
-import CoursePagination from '../../components/teacher/courses/CoursePagination.vue'
+import CourseFormDialog from '../../components/teacher/courses/CourseFormDialog.vue'
 import { useTeacherCoursesStore } from '../../stores/teacherCourses'
-import type { CourseSection, EnrolledStudent } from '../../models/course'
+import type { CourseFormInput, CourseSection, EnrolledStudent } from '../../models/course'
 import '../../styles/teacher-courses.css'
 import '../../styles/teacher-course-detail.css'
 
+type DetailConfirmKind = 'submit' | 'hide' | 'unhide' | 'delete'
+
+const MIN_LESSONS_FOR_REVIEW = 2
+
 const route = useRoute()
 const router = useRouter()
-const openLessonMenuId = ref<number | null>(null)
 const store = useTeacherCoursesStore()
 const sidebarOpen = ref(false)
 const activeTab = ref<'overview' | 'content' | 'students'>('overview')
-const openSectionIds = ref<number[]>([1])
-const dialog = ref<'edit' | 'review' | null>(null)
-const studentQuery = ref('')
-const studentPage = ref(1)
-const pageSize = ref(5)
+const editDialogOpen = ref(false)
+const confirmKind = ref<DetailConfirmKind | null>(null)
+const reviewBlockedOpen = ref(false)
+
+// Live curriculum & enrollment lists (empty until Content & Enrollment services are integrated).
+const sections = ref<CourseSection[]>([])
+const students = ref<EnrolledStudent[]>([])
+
 const courseId = computed(() => Number(route.params.courseId))
-const course = computed(() => store.getCourse(courseId.value))
+const course = computed(() => {
+  if (!Number.isFinite(courseId.value) || courseId.value <= 0) return null
+  return store.getCourse(courseId.value)
+})
 
-const sections = ref<CourseSection[]>([
-  {
-    id: 1, title: 'Chương 1 · Nền tảng và tư duy thiết kế', lessons: [
-      { id: 1, title: 'Chào mừng đến với khóa học', type: 'Video', duration: '06:20', preview: true },
-      { id: 2, title: 'Quy trình thiết kế sản phẩm', type: 'Video', duration: '18:45' },
-      { id: 3, title: 'Tài liệu khởi động', type: 'Tài liệu' },
-    ]
-  },
-  {
-    id: 2, title: 'Chương 2 · Nghiên cứu và khám phá', lessons: [
-      { id: 4, title: 'Lập kế hoạch nghiên cứu người dùng', type: 'Video', duration: '22:10' },
-      { id: 5, title: 'Tổng hợp insight', type: 'Video', duration: '15:35' },
-      { id: 6, title: 'Kiểm tra kiến thức chương 2', type: 'Quiz' },
-    ]
-  },
-  {
-    id: 3, title: 'Chương 3 · Xây dựng và kiểm thử giải pháp', lessons: [
-      { id: 7, title: 'Tạo prototype có thể kiểm thử', type: 'Video', duration: '26:40' },
-      { id: 8, title: 'Checklist bàn giao thiết kế', type: 'Tài liệu' },
-    ]
-  },
-])
-
-const students = ref<EnrolledStudent[]>([
-  { id: 1, name: 'Nguyễn Minh Anh', email: 'minhanh@example.com', enrolledAt: '2026-10-29', progress: 82, access: 'Đang học' },
-  { id: 2, name: 'Trần Gia Bảo', email: 'giabao@example.com', enrolledAt: '2026-10-27', progress: 100, access: 'Hoàn thành' },
-  { id: 3, name: 'Lê Hoàng Yến', email: 'hoangyen@example.com', enrolledAt: '2026-10-24', progress: 46, access: 'Đang học' },
-  { id: 4, name: 'Phạm Quốc Huy', email: 'quochuy@example.com', enrolledAt: '2026-10-21', progress: 0, access: 'Chưa bắt đầu' },
-  { id: 5, name: 'Võ Khánh Linh', email: 'khanhlinh@example.com', enrolledAt: '2026-10-18', progress: 64, access: 'Đang học' },
-  { id: 6, name: 'Đỗ Thanh Tùng', email: 'thanhtung@example.com', enrolledAt: '2026-10-16', progress: 100, access: 'Hoàn thành' },
-  { id: 7, name: 'Bùi Ngọc Hà', email: 'ngocha@example.com', enrolledAt: '2026-10-13', progress: 18, access: 'Đang học' },
-  { id: 8, name: 'Dương Đức Anh', email: 'ducanh@example.com', enrolledAt: '2026-10-10', progress: 0, access: 'Chưa bắt đầu' },
-])
-
-const filteredStudents = computed(() => students.value.filter(student => `${student.name} ${student.email}`.toLocaleLowerCase('vi').includes(studentQuery.value.trim().toLocaleLowerCase('vi'))))
-const totalStudentPages = computed(() => Math.max(1, Math.ceil(filteredStudents.value.length / pageSize.value)))
-const visibleStudents = computed(() => filteredStudents.value.slice((studentPage.value - 1) * pageSize.value, studentPage.value * pageSize.value))
-const grossRevenue = computed(() => (course.value?.price ?? 0) * (course.value?.students ?? 0))
 const totalLessons = computed(() =>
   sections.value.reduce((sum, section) => sum + section.lessons.length, 0),
 )
 
-watch(studentQuery, () => { studentPage.value = 1 })
+const hasEnoughLessons = computed(() => totalLessons.value >= MIN_LESSONS_FOR_REVIEW)
 
-const formatVnd = (value: number) => value === 0 ? 'Miễn phí' : `${value.toLocaleString('vi-VN')} ₫`
-const formatDate = (value: string) => new Intl.DateTimeFormat('vi-VN', { day: '2-digit', month: '2-digit', year: 'numeric' }).format(new Date(`${value}T00:00:00`))
-const lessonIcon = (type: string) => type === 'Video' ? Video : type === 'Tài liệu' ? FileText : CircleHelp
+const heroLead = computed(() => {
+  const raw = course.value?.description?.trim() ?? ''
+  if (!raw) return ''
+  const firstLine = raw.split(/\r?\n/).find(line => line.trim().length > 0) ?? ''
+  return firstLine.trim()
+})
 
-function submitForReview() {
-  if (course.value) store.submitForReview(course.value.id)
-  dialog.value = null
+const readinessItems = computed(() => {
+  const current = course.value
+  const hasBasics = Boolean(current?.title.trim())
+  const hasCategories = (current?.categories.length ?? 0) > 0
+  const hasDescription = Boolean(current?.description.trim())
+  const hasLessons = hasEnoughLessons.value
+
+  return [
+    {
+      key: 'basics',
+      label: 'Tên khóa học & học phí',
+      detail: hasBasics ? 'Đã hoàn thiện thông tin cơ bản.' : 'Cần nhập tên khóa học.',
+      passed: hasBasics,
+    },
+    {
+      key: 'categories',
+      label: 'Danh mục phân loại',
+      detail: hasCategories
+        ? `Đã gắn ${current?.categories.length ?? 0} danh mục.`
+        : 'Chọn ít nhất 1 danh mục cho khóa học.',
+      passed: hasCategories,
+    },
+    {
+      key: 'description',
+      label: 'Mô tả chi tiết khóa học',
+      detail: hasDescription
+        ? 'Đã có mô tả nội dung khóa học.'
+        : 'Cần bổ sung mô tả trước khi gửi duyệt.',
+      passed: hasDescription,
+    },
+    {
+      key: 'lessons',
+      label: `Nội dung tối thiểu ${MIN_LESSONS_FOR_REVIEW} bài học`,
+      detail: hasLessons
+        ? `Hiện có ${totalLessons.value} bài học — đủ điều kiện gửi duyệt.`
+        : `Hiện có ${totalLessons.value}/${MIN_LESSONS_FOR_REVIEW} bài học. Cần tạo thêm ít nhất ${MIN_LESSONS_FOR_REVIEW - totalLessons.value} bài học.`,
+      passed: hasLessons,
+    },
+  ]
+})
+
+const readinessCompletedCount = computed(
+  () => readinessItems.value.filter(item => item.passed).length,
+)
+
+const readinessPercent = computed(() =>
+  Math.round((readinessCompletedCount.value / readinessItems.value.length) * 100),
+)
+
+const canSubmitStatus = computed(
+  () => course.value?.statusCode === 'DRAFT' || course.value?.statusCode === 'REJECTED',
+)
+
+const confirmTitle = computed(() => {
+  if (confirmKind.value === 'submit') return 'Gửi khóa học để kiểm duyệt?'
+  if (confirmKind.value === 'hide') return 'Ẩn khóa học?'
+  if (confirmKind.value === 'unhide') return 'Hiển thị lại khóa học?'
+  if (confirmKind.value === 'delete') return 'Xóa bản nháp khóa học?'
+  return ''
+})
+
+const confirmDescription = computed(() => {
+  if (confirmKind.value === 'submit') {
+    return 'Admin sẽ xem xét nội dung trước khi khóa học được công khai. Bạn không thể chỉnh sửa khóa học trong lúc chờ duyệt.'
+  }
+  if (confirmKind.value === 'hide') {
+    return 'Khóa học sẽ chuyển sang trạng thái Đã ẩn và tạm ngừng hiển thị công khai.'
+  }
+  if (confirmKind.value === 'unhide') {
+    return 'Khóa học sẽ được hiển thị lại ở trạng thái Đã xuất bản.'
+  }
+  if (confirmKind.value === 'delete') {
+    return 'Bản nháp khóa học sẽ bị xóa vĩnh viễn khỏi hệ thống và không thể hoàn tác.'
+  }
+  return ''
+})
+
+const confirmActionLabel = computed(() => {
+  if (store.submitting) return 'Đang xử lý...'
+  if (confirmKind.value === 'submit') return 'Gửi duyệt'
+  if (confirmKind.value === 'hide') return 'Ẩn khóa học'
+  if (confirmKind.value === 'unhide') return 'Hiện lại'
+  if (confirmKind.value === 'delete') return 'Xóa khóa học'
+  return 'Xác nhận'
+})
+
+watch(
+  courseId,
+  (id) => {
+    if (!Number.isFinite(id) || id <= 0) return
+    void store.loadCourseDetail(id)
+    if (!store.categories.length) {
+      void store.loadCategories()
+    }
+  },
+  { immediate: true },
+)
+
+const formatVnd = (value: number) => (value === 0 ? 'Miễn phí' : `${value.toLocaleString('vi-VN')} ₫`)
+const formatDate = (value: string) => {
+  const parsed = new Date(value.includes('T') ? value : `${value}T00:00:00`)
+  if (Number.isNaN(parsed.getTime())) return '—'
+  return new Intl.DateTimeFormat('vi-VN', {
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+  }).format(parsed)
 }
 
-function updatePageSize(value: number) {
-  pageSize.value = value
-  studentPage.value = 1
+function openEditDialog() {
+  store.clearError()
+  editDialogOpen.value = true
+  if (!store.categories.length) {
+    void store.loadCategories()
+  }
 }
 
-function updateOpenSections(sectionId: number, event: Event) {
-  const isOpen = (event.currentTarget as HTMLDetailsElement).open
-  const openSections = new Set(openSectionIds.value)
-  if (isOpen) openSections.add(sectionId)
-  else openSections.delete(sectionId)
-  openSectionIds.value = [...openSections]
+function closeEditDialog() {
+  if (store.submitting) return
+  editDialogOpen.value = false
+  store.clearError()
+}
+
+async function handleEditSubmit(input: CourseFormInput) {
+  if (!course.value) return
+  const updated = await store.updateCourse(course.value.id, input)
+  if (updated) {
+    editDialogOpen.value = false
+  }
+}
+
+function openConfirm(kind: DetailConfirmKind) {
+  store.clearError()
+  if (kind === 'submit' && !hasEnoughLessons.value) {
+    reviewBlockedOpen.value = true
+    return
+  }
+  confirmKind.value = kind
+}
+
+function closeConfirm() {
+  if (store.submitting) return
+  confirmKind.value = null
+  store.clearError()
+}
+
+async function executeConfirm() {
+  if (!course.value || !confirmKind.value) return
+  const id = course.value.id
+
+  if (confirmKind.value === 'submit') {
+    const updated = await store.submitForReview(id)
+    if (updated) confirmKind.value = null
+  } else if (confirmKind.value === 'hide') {
+    const updated = await store.hideCourse(id)
+    if (updated) confirmKind.value = null
+  } else if (confirmKind.value === 'unhide') {
+    const updated = await store.unhideCourse(id)
+    if (updated) confirmKind.value = null
+  } else if (confirmKind.value === 'delete') {
+    const deleted = await store.deleteCourse(id)
+    if (deleted) {
+      confirmKind.value = null
+      await router.replace({ name: 'teacher-courses' })
+    }
+  }
 }
 
 function setActiveTab(tab: 'overview' | 'content' | 'students') {
   activeTab.value = tab
-}
-
-function viewLesson(lessonId: number) {
-  openLessonMenuId.value = null
-  router.push({ name: 'teacher-lesson-detail-preview', params: { courseId: courseId.value, lessonId } })
-}
-
-function toggleLessonMenu(lessonId: number) {
-  openLessonMenuId.value = openLessonMenuId.value === lessonId ? null : lessonId
-}
-
-function deleteLesson(lessonId: number) {
-  const section = sections.value.find(sec => sec.lessons.some(lesson => lesson.id === lessonId))
-  const lessonIndex = section?.lessons.findIndex(lesson => lesson.id === lessonId)
-  if (!section || lessonIndex === undefined || lessonIndex < 0) return
-
-  const lesson = section.lessons[lessonIndex]
-  if (!window.confirm(`Xóa bài học "${lesson.title}"?`)) return
-
-  section.lessons.splice(lessonIndex, 1)
-  openLessonMenuId.value = null
 }
 </script>
 
@@ -120,239 +241,373 @@ function deleteLesson(lessonId: number) {
   <div class="teacher-shell">
     <TeacherSidebar :open="sidebarOpen" @close="sidebarOpen = false" />
     <main class="teacher-main">
-      <div v-if="course" class="detail-wrap">
-        <div class="detail-breadcrumb"><button class="detail-mobile-menu d-lg-none" aria-label="Mở menu"
-            @click="sidebarOpen = true">
-            <Menu :size="19" />
-          </button>
-          <RouterLink :to="{ name: 'teacher-courses-preview' }">
-            <ChevronLeft :size="15" /> Quay lại danh sách
-          </RouterLink><span>Khóa học / {{ course.title }}</span>
+      <TeacherTopbar @open-sidebar="sidebarOpen = true" />
+
+      <div v-if="store.loadingDetail && !course" class="detail-wrap">
+        <div class="detail-not-found">
+          <RefreshCw :size="26" class="spinning" />
+          <h1>Đang tải thông tin khóa học...</h1>
+          <p>Hệ thống đang lấy dữ liệu khóa học từ máy chủ.</p>
         </div>
+      </div>
+
+      <div v-else-if="course" class="detail-wrap">
+        <div class="detail-breadcrumb">
+          <RouterLink :to="{ name: 'teacher-courses' }">
+            <ChevronLeft :size="15" /> Quay lại danh sách
+          </RouterLink>
+        </div>
+
+        <div v-if="store.error && !editDialogOpen && !confirmKind" class="status-banner" role="alert">
+          <div><AlertCircle :size="17" /> <span>{{ store.error }}</span></div>
+          <button class="btn ghost-btn" type="button" @click="store.loadCourseDetail(course.id)">Thử lại</button>
+        </div>
+
         <div class="detail-header">
-          <div>
-            <div class="eyebrow">Chi tiết khóa học</div>
-            <div class="title-line">
-              <h1>{{ course.title }}</h1>
+          <div class="detail-header-copy">
+            <div class="detail-eyebrow-row">
+              <span class="detail-eyebrow">Chi tiết khóa học</span>
               <CourseStatusBadge :status="course.status" />
             </div>
-            <p class="course-subtitle">{{ course.category }} <span>·</span> Cập nhật lần cuối {{
-              formatDate(course.updatedAt) }}</p>
+            <h1>{{ course.title }}</h1>
+            <p class="course-subtitle">
+              {{ course.category }} <span>·</span> Cập nhật lần cuối {{ formatDate(course.updatedAt) }}
+            </p>
           </div>
-          <div class="header-actions"><button class="btn btn-outline-brand" @click="dialog = 'edit'">
+          <div class="header-actions">
+            <button
+              v-if="course.statusCode !== 'PENDING'"
+              class="btn btn-outline-brand"
+              type="button"
+              @click="openEditDialog"
+            >
               <BookOpen :size="16" /> Chỉnh sửa khóa học
-            </button><button v-if="course.status === 'Bản nháp' || course.status === 'Bị từ chối'" class="btn btn-brand"
-              @click="dialog = 'review'">
+            </button>
+            <button
+              v-if="canSubmitStatus"
+              class="btn btn-brand"
+              type="button"
+              @click="openConfirm('submit')"
+            >
               <Check :size="16" /> Gửi duyệt
-            </button></div>
+            </button>
+            <button
+              v-if="course.statusCode === 'PUBLISHED'"
+              class="btn btn-outline-brand"
+              type="button"
+              @click="openConfirm('hide')"
+            >
+              <EyeOff :size="16" /> Ẩn khóa học
+            </button>
+            <button
+              v-if="course.statusCode === 'HIDDEN'"
+              class="btn btn-brand"
+              type="button"
+              @click="openConfirm('unhide')"
+            >
+              <Eye :size="16" /> Hiện lại
+            </button>
+            <button
+              v-if="course.statusCode === 'DRAFT'"
+              class="btn btn-danger-outline"
+              type="button"
+              @click="openConfirm('delete')"
+            >
+              <Trash2 :size="16" /> Xóa bản nháp
+            </button>
+          </div>
         </div>
 
-        <section v-if="course.status === 'Bị từ chối' && course.review" class="rejection-callout">
+        <section v-if="course.statusCode === 'REJECTED' && course.review" class="rejection-callout">
           <div class="callout-icon">
-            <XCircle :size="19" />
+            <XCircle :size="20" />
           </div>
-          <div><strong>Khóa học cần được chỉnh sửa</strong>
+          <div>
+            <strong>Khóa học cần được chỉnh sửa</strong>
             <p>{{ course.review }}</p>
-          </div><button class="callout-link" @click="dialog = 'edit'">Chỉnh sửa ngay
-            <ChevronRight :size="15" />
+          </div>
+          <button class="callout-link" type="button" @click="openEditDialog">
+            Chỉnh sửa ngay <ChevronRight :size="15" />
           </button>
         </section>
+
+        <section v-if="canSubmitStatus && !hasEnoughLessons" class="warning-banner" style="margin-bottom: 22px" role="status">
+          <AlertTriangle :size="19" />
+          <div>
+            <strong>Cần tối thiểu {{ MIN_LESSONS_FOR_REVIEW }} bài học để gửi phê duyệt</strong>
+            <span>
+              Khóa học hiện có <strong>{{ totalLessons }} / {{ MIN_LESSONS_FOR_REVIEW }} bài học</strong>.
+              Hãy hoàn thiện nội dung bài học ở mục <em>Nội dung khóa học</em> trước khi gửi quản trị viên duyệt.
+            </span>
+          </div>
+        </section>
+
         <section class="course-hero-card">
-          <div class="hero-thumb" :class="`hero-${course.accent}`">
-            <div class="thumb-grid">
-              <BookOpen :size="38" /><span>PRODUCT<br />DESIGN</span>
+          <div class="hero-thumb">
+            <img
+              v-if="course.thumbnail?.sourceUrl"
+              :src="course.thumbnail.sourceUrl"
+              :alt="course.title"
+              class="hero-thumb-img"
+            />
+            <div v-else class="thumb-grid">
+              <BookOpen :size="38" />
+              <span>COURSEHUB</span>
             </div>
           </div>
-          <div class="hero-copy"><span class="section-kicker">Tổng quan khóa học</span>
+
+          <div class="hero-copy">
+            <div class="hero-categories">
+              <span v-for="cat in course.categories" :key="cat.id" class="hero-category-pill">
+                {{ cat.name }}
+              </span>
+            </div>
             <h2>{{ course.title }}</h2>
-            <p>Nắm vững quy trình thiết kế sản phẩm số từ nghiên cứu, định hình ý tưởng đến xây dựng trải nghiệm người
-              dùng hoàn chỉnh.</p>
+            <p v-if="heroLead" class="hero-excerpt">{{ heroLead }}</p>
+            <p v-else class="hero-excerpt empty">
+              Chưa có mô tả khóa học. Nhấn “Chỉnh sửa khóa học” để giới thiệu mục tiêu và nội dung chính.
+            </p>
             <div class="hero-meta">
-              <div><span>Giá khóa học</span><strong>{{ formatVnd(course.price) }}</strong></div>
-              <div><span>Học viên</span><strong>{{ course.students.toLocaleString('vi-VN') }}</strong></div>
-              <div><span>Thời lượng</span><strong>{{ sections.length }} chương · {{ totalLessons }} bài</strong></div>
+              <div class="hero-stat-box">
+                <span>Học phí</span>
+                <strong>{{ formatVnd(course.price) }}</strong>
+              </div>
+              <div class="hero-stat-box">
+                <span>Ngày khởi tạo</span>
+                <strong>{{ formatDate(course.createdAt) }}</strong>
+              </div>
+              <div class="hero-stat-box">
+                <span>Cập nhật gần nhất</span>
+                <strong>{{ formatDate(course.updatedAt) }}</strong>
+              </div>
             </div>
           </div>
         </section>
 
-        <nav class="detail-tabs" aria-label="Nội dung chi tiết khóa học" role="tablist"><button type="button" role="tab"
-            :aria-selected="activeTab === 'overview'" :class="{ active: activeTab === 'overview' }"
-            @click="setActiveTab('overview')">Tổng quan</button><button type="button" role="tab"
-            :aria-selected="activeTab === 'content'" :class="{ active: activeTab === 'content' }"
-            @click="setActiveTab('content')">Nội dung khóa học</button><button type="button" role="tab"
-            :aria-selected="activeTab === 'students'" :class="{ active: activeTab === 'students' }"
-            @click="setActiveTab('students')">Học viên <span>{{ course.students.toLocaleString('vi-VN')
-            }}</span></button></nav>
+        <nav class="detail-tabs" aria-label="Nội dung chi tiết khóa học" role="tablist">
+          <button
+            type="button"
+            role="tab"
+            :aria-selected="activeTab === 'overview'"
+            :class="{ active: activeTab === 'overview' }"
+            @click="setActiveTab('overview')"
+          >
+            Tổng quan
+          </button>
+          <button
+            type="button"
+            role="tab"
+            :aria-selected="activeTab === 'content'"
+            :class="{ active: activeTab === 'content' }"
+            @click="setActiveTab('content')"
+          >
+            Nội dung khóa học <span>{{ totalLessons }}</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            :aria-selected="activeTab === 'students'"
+            :class="{ active: activeTab === 'students' }"
+            @click="setActiveTab('students')"
+          >
+            Học viên <span>{{ students.length }}</span>
+          </button>
+        </nav>
 
         <section v-if="activeTab === 'overview'" class="tab-panel overview-panel">
           <article class="content-card">
             <div class="card-heading">
-              <div><span class="section-kicker">Về khóa học</span>
-                <h2>Mô tả và mục tiêu học tập</h2>
+              <div>
+                <span class="section-kicker">Về khóa học</span>
+                <h2>Mô tả chi tiết khóa học</h2>
               </div>
               <FileText :size="20" />
             </div>
-            <p>Nắm vững quy trình thiết kế sản phẩm số từ nghiên cứu, định hình ý tưởng đến xây dựng trải nghiệm người
-              dùng hoàn chỉnh. Khóa học giúp bạn xây dựng nền tảng vững chắc để tự tin tham gia vào các dự án thực tế và
-              phối hợp hiệu quả cùng đội ngũ sản phẩm.</p>
-            <h3>Sau khóa học, bạn có thể</h3>
-            <ul class="objective-list">
-              <li>
-                <Check :size="16" /> Hiểu rõ quy trình thiết kế sản phẩm số đầu-cuối.
-              </li>
-              <li>
-                <Check :size="16" /> Tự tin nghiên cứu và phân tích nhu cầu người dùng.
-              </li>
-              <li>
-                <Check :size="16" /> Xây dựng wireframe, prototype và trình bày giải pháp.
-              </li>
-            </ul>
+            <p v-if="course.description" class="course-description-text">{{ course.description }}</p>
+            <p v-else class="empty-description">
+              Khóa học này chưa có nội dung mô tả. Nhấn “Chỉnh sửa khóa học” để bổ sung mục tiêu học tập, đối tượng phù hợp và nội dung chính.
+            </p>
+            <h3>Danh mục đã gắn</h3>
+            <div class="category-tag-list">
+              <span v-for="cat in course.categories" :key="cat.id" class="category-tag">
+                {{ cat.name }}
+              </span>
+            </div>
           </article>
+
           <article class="stats-card">
             <div class="card-heading">
-              <div><span class="section-kicker">Hiệu quả khóa học</span>
-                <h2>Số liệu tổng quan</h2>
+              <div>
+                <span class="section-kicker">Kiểm duyệt xuất bản</span>
+                <h2>Điều kiện gửi duyệt</h2>
               </div>
-              <BarChart3 :size="20" />
+              <ClipboardCheck :size="20" />
             </div>
-            <div class="metric-grid">
-              <div><strong>{{ sections.length }}</strong><span>Chương học</span></div>
-              <div><strong>{{ totalLessons }}</strong><span>Bài học</span></div>
-              <div><strong>{{ course.students.toLocaleString('vi-VN') }}</strong><span>Học viên ghi danh</span></div>
-              <div><strong>{{ formatVnd(grossRevenue) }}</strong><span>Doanh thu gộp</span></div>
+
+            <div class="readiness-bar-wrap">
+              <div class="readiness-bar-head">
+                <span>Tiến độ hoàn thiện</span>
+                <span>{{ readinessCompletedCount }}/{{ readinessItems.length }} ({{ readinessPercent }}%)</span>
+              </div>
+              <div class="readiness-track">
+                <div class="readiness-fill" :style="{ width: `${readinessPercent}%` }" />
+              </div>
             </div>
-            <p class="metric-note">Doanh thu gộp là số liệu demo, chưa bao gồm các khoản khấu trừ.</p>
+
+            <ul class="readiness-list">
+              <li
+                v-for="item in readinessItems"
+                :key="item.key"
+                class="readiness-item"
+                :class="item.passed ? 'passed' : 'missing'"
+              >
+                <CheckCircle2 v-if="item.passed" :size="17" />
+                <AlertTriangle v-else :size="17" />
+                <div>
+                  <strong>{{ item.label }}</strong>
+                  <small>{{ item.detail }}</small>
+                </div>
+              </li>
+            </ul>
           </article>
         </section>
 
         <section v-else-if="activeTab === 'content'" class="content-panel tab-panel">
           <div class="panel-toolbar">
-            <div><span class="section-kicker">Lộ trình học tập</span>
+            <div>
+              <span class="section-kicker">Lộ trình học tập</span>
               <h2>Nội dung khóa học</h2>
               <p>{{ sections.length }} chương · {{ totalLessons }} bài học</p>
-            </div><button class="btn btn-outline-brand" @click="dialog = 'edit'">
-              <BookOpen :size="16" /> Chỉnh sửa nội dung
-            </button>
+            </div>
           </div>
-          <div class="outline-static">
-            <details v-for="(section, index) in sections" :key="section.id" :open="openSectionIds.includes(section.id)"
-              @toggle="updateOpenSections(section.id, $event)">
-              <summary><span class="section-number">{{ String(index + 1).padStart(2, '0') }}</span><span
-                  class="accordion-title"><strong>{{ section.title }}</strong><small>{{ section.lessons.length }} bài
-                    học</small></span></summary>
-              <div class="lesson-list">
-                <div v-for="(lesson, lessonIndex) in section.lessons" :key="lesson.id" class="lesson-row"><span class="lesson-order">{{String(sections.slice(0,
-                    index).reduce((sum, item) => sum +
-                      item.lessons.length, 0) + lessonIndex + 1).padStart(2, '0') }}</span>
-                  <button type="button" class="lesson-open-target" @click.stop="viewLesson(lesson.id)"
-                    :aria-label="`Mở bài học ${lesson.title}`">
-                    <span class="lesson-icon">
-                      <component :is="lessonIcon(lesson.type)" :size="16" />
-                    </span>
-                    <span class="lesson-name"><strong>{{ lesson.title }}</strong><span>{{ lesson.type }}<template
-                          v-if="lesson.duration"> · {{ lesson.duration }}</template></span>
-                    </span>
-                  </button>
 
-                  <div class="lesson-actions-menu" @click.stop>
-                    <button type="button" class="icon-button" aria-label="Tùy chọn bài học"
-                      :aria-expanded="openLessonMenuId === lesson.id" @click="toggleLessonMenu(lesson.id)">
-                      <MoreHorizontal :size="17" />
-                    </button>
+          <div v-if="!hasEnoughLessons" class="warning-banner" role="status">
+            <AlertTriangle :size="18" />
+            <div>
+              <strong>Chưa đủ số bài học tối thiểu ({{ totalLessons }}/{{ MIN_LESSONS_FOR_REVIEW }})</strong>
+              <span>
+                Theo nghiệp vụ của CourseHub, mỗi khóa học cần tối thiểu <strong>{{ MIN_LESSONS_FOR_REVIEW }} bài học</strong> trước khi gửi phê duyệt.
+              </span>
+            </div>
+          </div>
 
-                    <div v-if="openLessonMenuId === lesson.id" class="lesson-menu">
-                      <button type="button" @click="viewLesson(lesson.id)">
-                        Xem bài học
-                      </button>
-                      <button type="button" class="delete-action" @click="deleteLesson(lesson.id)">
-                        Xóa bài học
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </details>
+          <div class="empty-panel-box">
+            <div class="empty-panel-icon">
+              <Layers :size="26" />
+            </div>
+            <h3>Khóa học chưa có chương và bài học nào</h3>
+            <p>
+              Toàn bộ dữ liệu mẫu đã được gỡ bỏ. Tính năng tạo chương, tải video/tài liệu và quản lý bài học sẽ được mở khóa ngay khi tích hợp <strong>Content Service</strong>.
+            </p>
           </div>
         </section>
 
         <section v-else class="learners-panel tab-panel">
           <div class="panel-toolbar">
-            <div><span class="section-kicker">Danh sách học viên</span>
+            <div>
+              <span class="section-kicker">Danh sách học viên</span>
               <h2>Học viên đã đăng ký</h2>
-              <p>Theo dõi tiến độ học tập của {{ course.students.toLocaleString('vi-VN') }} học viên.</p>
-            </div><label class="learner-search">
-              <Search :size="16" /><input v-model="studentQuery" placeholder="Tìm theo tên hoặc email"
-                aria-label="Tìm học viên" />
-            </label>
+              <p>Hiện có {{ students.length }} học viên ghi danh vào khóa học này.</p>
+            </div>
           </div>
-          <div v-if="visibleStudents.length" class="learner-table-wrap">
-            <table class="learner-table">
-              <thead>
-                <tr>
-                  <th>Học viên</th>
-                  <th>Ngày đăng ký</th>
-                  <th>Tiến độ</th>
-                  <th>Trạng thái truy cập</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr v-for="student in visibleStudents" :key="student.id">
-                  <td>
-                    <div class="learner-cell">
-                      <div class="learner-avatar">{{student.name.split(' ').map(part => part[0]).slice(-2).join('')}}
-                      </div>
-                      <div><strong>{{ student.name }}</strong><span>{{ student.email }}</span></div>
-                    </div>
-                  </td>
-                  <td>{{ formatDate(student.enrolledAt) }}</td>
-                  <td>
-                    <div class="progress-cell">
-                      <div class="progress">
-                        <div class="progress-bar" :style="{ width: `${student.progress}%` }" />
-                      </div><span>{{ student.progress }}%</span>
-                    </div>
-                  </td>
-                  <td><span class="access-badge" :class="{ complete: student.access === 'Hoàn thành' }"><i />{{
-                    student.access
-                      === 'Hoàn thành' ? 'Đã hoàn thành' : student.access === 'Đang học' ? 'Đang hoạt động' : 'Chưa bắt đầu'
-                      }}</span></td>
-                </tr>
-              </tbody>
-            </table>
+
+          <div class="empty-panel-box">
+            <div class="empty-panel-icon">
+              <Users :size="26" />
+            </div>
+            <h3>Chưa có học viên nào ghi danh</h3>
+            <p>
+              Danh sách học viên và tiến độ học tập thực tế sẽ tự động xuất hiện tại đây sau khi khóa học được xuất bản và tích hợp <strong>Enrollment Service</strong>.
+            </p>
           </div>
-          <div v-else class="empty-learners">
-            <Users :size="25" />
-            <h3>Không tìm thấy học viên</h3>
-            <p>Thử tìm theo tên hoặc email khác.</p>
-          </div>
-          <CoursePagination v-if="filteredStudents.length" :page="studentPage" :page-size="pageSize"
-            :total="filteredStudents.length" :total-pages="totalStudentPages" item-label="học viên"
-            @update:page="studentPage = $event" @update:page-size="updatePageSize" />
         </section>
       </div>
 
       <div v-else class="detail-wrap">
         <div class="detail-not-found">
           <h1>Không tìm thấy khóa học</h1>
-          <p>Khóa học này không nằm trong dữ liệu demo hiện tại.</p>
-          <RouterLink :to="{ name: 'teacher-courses-preview' }" class="btn btn-brand">Quay lại danh sách</RouterLink>
+          <p>{{ store.error || 'Khóa học không tồn tại hoặc không thuộc quyền quản lý của bạn.' }}</p>
+          <div class="header-actions" style="margin-top: 18px">
+            <RouterLink :to="{ name: 'teacher-courses' }" class="btn btn-brand">Quay lại danh sách</RouterLink>
+            <button
+              v-if="Number.isFinite(courseId) && courseId > 0"
+              class="btn btn-outline-brand"
+              type="button"
+              @click="store.loadCourseDetail(courseId)"
+            >
+              Thử tải lại
+            </button>
+          </div>
         </div>
       </div>
     </main>
 
-    <div v-if="dialog" class="dialog-backdrop" role="presentation" @mousedown.self="dialog = null">
-      <div class="dialog-card" role="dialog" aria-modal="true" aria-labelledby="detail-dialog-title">
-        <div class="dialog-icon">
-          <component :is="dialog === 'review' ? Plus : BookOpen" :size="20" />
+    <CourseFormDialog
+      :open="editDialogOpen"
+      :course="course"
+      :categories="store.categories"
+      :loading-categories="store.loadingCategories"
+      :submitting="store.submitting"
+      :error="store.error"
+      :field-errors="store.fieldErrors"
+      @close="closeEditDialog"
+      @submit="handleEditSubmit"
+    />
+
+    <div
+      v-if="reviewBlockedOpen"
+      class="dialog-backdrop"
+      role="presentation"
+      @mousedown.self="reviewBlockedOpen = false"
+    >
+      <div class="dialog-card" role="alertdialog" aria-modal="true" aria-labelledby="detail-review-blocked-title">
+        <div class="dialog-icon warning">
+          <AlertTriangle :size="22" />
         </div>
-        <h2 id="detail-dialog-title">{{ dialog === 'review' ? 'Gửi khóa học để kiểm duyệt?' : 'Chỉnh sửa khóa học' }}
-        </h2>
-        <p>{{ dialog === 'review' ? 'Admin sẽ xem xét nội dung trước khi khóa học được công khai.' : 'Biểu mẫu chỉnh sửa sẽ được bổ sung.Bạn có thể xem cấu trúc và thông tin khóa học trong bản preview này.' }}</p>
-        <div class="dialog-actions"><button class="btn btn-outline-brand" @click="dialog = null">{{ dialog === 'review'
-          ?
-          'Hủy' : 'Đóng' }}</button><button v-if="dialog === 'review'" class="btn btn-brand"
-            @click="submitForReview">Gửi
-            duyệt</button></div>
+        <h2 id="detail-review-blocked-title">Chưa đủ điều kiện gửi phê duyệt</h2>
+        <p>
+          Bạn chưa thể gửi khóa học <strong>“{{ course?.title }}”</strong> để quản trị viên kiểm duyệt.
+        </p>
+        <div class="dialog-warning-box">
+          <strong>Yêu cầu bắt buộc: Tối thiểu {{ MIN_LESSONS_FOR_REVIEW }} bài học</strong>
+          Khóa học hiện có <strong>{{ totalLessons }} / {{ MIN_LESSONS_FOR_REVIEW }} bài học</strong>.
+          Vui lòng tạo đủ ít nhất {{ MIN_LESSONS_FOR_REVIEW }} bài học trong tab <em>Nội dung khóa học</em> trước khi gửi duyệt.
+        </div>
+        <div class="dialog-actions">
+          <button class="btn ghost-btn" type="button" @click="reviewBlockedOpen = false">Đã hiểu</button>
+          <button
+            class="btn primary-btn"
+            type="button"
+            @click="reviewBlockedOpen = false; setActiveTab('content')"
+          >
+            Xem tab Nội dung khóa học
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <div v-if="confirmKind" class="dialog-backdrop" role="presentation" @mousedown.self="closeConfirm">
+      <div class="dialog-card" role="dialog" aria-modal="true" aria-labelledby="detail-dialog-title">
+        <div class="dialog-icon" :class="{ danger: confirmKind === 'delete' }">
+          <component :is="confirmKind === 'delete' ? Trash2 : confirmKind === 'hide' ? EyeOff : Check" :size="21" />
+        </div>
+        <h2 id="detail-dialog-title">{{ confirmTitle }}</h2>
+        <p>{{ confirmDescription }}</p>
+        <p v-if="store.error" class="dialog-review" role="alert">{{ store.error }}</p>
+        <div class="dialog-actions">
+          <button class="btn btn-outline-brand" type="button" :disabled="store.submitting" @click="closeConfirm">
+            Hủy
+          </button>
+          <button
+            class="btn"
+            :class="confirmKind === 'delete' ? 'danger-btn' : 'btn-brand'"
+            type="button"
+            :disabled="store.submitting"
+            @click="executeConfirm"
+          >
+            {{ confirmActionLabel }}
+          </button>
+        </div>
       </div>
     </div>
   </div>

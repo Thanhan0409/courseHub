@@ -25,6 +25,7 @@ export const useAuthStore = defineStore('auth', () => {
   const errorCode = ref('')
   const fieldErrors = ref<Record<string, string>>({})
   const isAuthenticated = computed(() => Boolean(accessToken.value) && expiresAt.value > Date.now())
+  const isTeacher = computed(() => account.value?.role === 'TEACHER' || account.value?.role === 'ADMIN')
 
   let refreshTimer: ReturnType<typeof setTimeout> | undefined
   let refreshPromise: Promise<boolean> | null = null
@@ -95,8 +96,11 @@ export const useAuthStore = defineStore('auth', () => {
     return operation()
   }
 
-  async function refreshSession(): Promise<boolean> {
-    if (refreshPromise) return refreshPromise
+  async function refreshSession(force = false): Promise<boolean> {
+    if (refreshPromise) {
+      if (!force) return refreshPromise
+      await refreshPromise
+    }
 
     refreshPromise = withRefreshLock(async () => {
       // Another tab may have rotated the token while this tab waited for the lock.
@@ -107,7 +111,7 @@ export const useAuthStore = defineStore('auth', () => {
       }
 
       applySession(currentSession)
-      if (currentSession.expiresAt > Date.now() + ACCESS_TOKEN_REFRESH_BUFFER_MS) {
+      if (!force && currentSession.expiresAt > Date.now() + ACCESS_TOKEN_REFRESH_BUFFER_MS) {
         scheduleRefresh()
         return true
       }
@@ -123,7 +127,8 @@ export const useAuthStore = defineStore('auth', () => {
       } catch (cause) {
         const latestSession = sessionService.read()
         if (
-          latestSession
+          !force
+          && latestSession
           && latestSession.refreshToken !== currentSession.refreshToken
           && latestSession.expiresAt > Date.now()
         ) {
@@ -240,6 +245,7 @@ export const useAuthStore = defineStore('auth', () => {
     errorCode,
     fieldErrors,
     isAuthenticated,
+    isTeacher,
     hasValidSession,
     ensureValidSession,
     refreshSession,

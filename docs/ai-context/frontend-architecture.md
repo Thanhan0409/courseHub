@@ -18,35 +18,46 @@ frontend/
     ├── style.css                # Global base styles, focus-visible ring, starter page styles
     ├── api/                     # Low-level HTTP transport and endpoint wrappers
     │   ├── httpClient.ts        # fetch wrapper, ApiClientError, Bearer header support, base URL resolution
-    │   └── authApi.ts           # Calls /api/auth/{check-email,login,register,refresh,logout}
+    │   ├── authApi.ts           # Calls /api/auth/{check-email,login,register,refresh,logout}
+    │   ├── userApi.ts           # Calls /api/users/me/teacher-registration{/config,}
+    │   └── courseApi.ts         # Calls /api/courses/categories and /api/courses/teacher/**
     ├── dtos/
-    │   └── auth.dto.ts          # Wire DTO interfaces matching backend/auth JSON contracts
+    │   ├── auth.dto.ts          # Wire DTO interfaces matching backend/auth JSON contracts (incl. AccountRoleDto)
+    │   ├── user.dto.ts          # Wire DTO interfaces matching backend/users teacher registration contracts
+    │   └── course.dto.ts        # Wire DTO interfaces matching backend/courses category/course/page contracts
     ├── mappers/
-    │   └── authMapper.ts        # Converts DTOs -> domain models (seconds TTL -> ms epoch timestamps)
+    │   ├── authMapper.ts        # Converts auth DTOs -> domain models (seconds TTL -> ms epoch timestamps)
+    │   ├── userMapper.ts        # Converts teacher registration DTOs <-> domain models
+    │   └── courseMapper.ts      # Converts category/course/page/status/sort DTOs <-> Vietnamese domain models
     ├── models/                  # Frontend domain TypeScript types
-    │   ├── account.ts           # Account
+    │   ├── account.ts           # Account, AccountRole ('STUDENT' | 'TEACHER' | 'ADMIN')
     │   ├── authFlow.ts          # AuthNextStep, CheckedEmail
     │   ├── authSession.ts       # AuthSession (tokens + expiresAt/refreshExpiresAt + Account)
-    │   ├── course.ts            # Course, CourseStatus, CourseSection, CourseLesson, EnrolledStudent
+    │   ├── teacherRegistration.ts # TeacherRegistrationConfig, TeacherRegistration, TeacherRegistrationInput
+    │   ├── course.ts            # Course, CourseStatus, CourseCategory, CourseSummary, CourseFormInput, preview types
     │   └── quiz.ts              # QuizItem, QuizSlide (8 types), QuizSettings, QuizLobbyPlayer, QuizAnswerRecord
     ├── services/                # Application service layer
     │   ├── authService.ts       # Orchestrates authApi + authMapper
+    │   ├── userService.ts       # Orchestrates userApi + userMapper
+    │   ├── courseService.ts     # Orchestrates courseApi + courseMapper
     │   └── sessionService.ts    # Safe localStorage read/save/clear + legacy sessionStorage cleanup
     ├── stores/                  # Pinia setup stores
-    │   ├── auth.ts              # Auth state, proactive token refresh, Web Locks + cross-tab sync
+    │   ├── auth.ts              # Auth state (+ role/isTeacher), proactive & forced token refresh, Web Locks + cross-tab sync
     │   ├── counter.ts           # Starter example store (used only by HomeView.vue)
     │   ├── quiz.ts              # Client-side mock quiz library, editor, lobby, and play state
-    │   └── teacherCourses.ts    # Client-side mock course list filtering, sorting, pagination, status updates
+    │   ├── teacherRegistration.ts # Live teacher registration config & 0 VND role-upgrade store
+    │   └── teacherCourses.ts    # Live server-driven teacher course list, detail, categories, CRUD & lifecycle store
     ├── router/                  # Modular route definitions + global navigation guard
-    │   ├── index.ts             # Router setup, beforeEach auth guard, session event listeners
+    │   ├── index.ts             # Router setup, beforeEach auth + allowedRoles guard, session event listeners
     │   ├── auth-router.ts       # /auth
     │   ├── student-router.ts    # /student/overview (meta.requiresAuth: true)
-    │   ├── teacher-router.ts    # /teacher/courses/** (meta.mockPreview: true)
+    │   ├── teacher-router.ts    # /teacher/courses/** (meta.requiresAuth: true, allowedRoles: ['TEACHER', 'ADMIN'])
     │   ├── quiz-router.ts       # /quiz/** (meta.mockPreview: true)
     │   └── public-router.ts     # /, /:pathMatch(.*)*
+    ├── composables/
+    │   └── useTeacherTheme.ts # Light/dark theme state persisted in localStorage[coursehub.teacher.theme]
     ├── data/
-    │   ├── mock-quizzes.ts         # Hardcoded quiz categories & demo quizzes
-    │   └── mock-teacher-courses.ts # 6 hardcoded Vietnamese demo courses
+    │   └── mock-quizzes.ts      # Hardcoded quiz categories & demo quizzes
     ├── styles/                  # Shared non-scoped stylesheets for teacher & quiz pages
     │   ├── quiz.css
     │   ├── teacher-courses.css
@@ -78,11 +89,13 @@ frontend/
         │   ├── QuizSlideEditorPanel.vue
         │   └── QuizSlideTypePicker.vue
         ├── student/
-        │   └── BecomeTeacherDialog.vue (placeholder UI)
+        │   └── BecomeTeacherDialog.vue (live /api/users/me/teacher-registration* integration)
         └── teacher/
             ├── TeacherSidebar.vue
+            ├── TeacherTopbar.vue (switch-to-student pill, light/dark toggle, avatar dropdown menu)
             └── courses/
-                ├── CoursePagination.vue
+                ├── CourseFormDialog.vue (reusable create/edit course dialog)
+                ├── CoursePagination.vue (numbered pagination with first/prev/next/last & ellipsis)
                 ├── CoursesSummary.vue
                 └── CourseStatusBadge.vue
 ```
@@ -100,15 +113,16 @@ Follows a clean unidirectional layering:
   - Resolves base URL from `import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000'`.
   - Attaches `Accept: application/json`, optional `Content-Type: application/json`, and optional `Authorization: Bearer <token>`.
   - Converts network failures into `ApiClientError(message, 0, 'NETWORK_ERROR')` and non-2xx responses into `ApiClientError(message, status, code, fieldErrors)`.
-  - **Observation**: `requestJson` supports `accessToken`, and `GET /api/auth/me` exists on the backend, but no frontend code currently invokes `requestJson` with an `accessToken` or calls `/api/auth/me`.
+  - **Authenticated calls**: `userApi` and `courseApi` invoke `requestJson` with Bearer `accessToken` after `useAuthStore().ensureValidSession()`. `GET /api/auth/me` is not yet consumed by the frontend.
 
 - **Session Persistence (`src/services/sessionService.ts`)**:
   - Stores JSON `AuthSession` under `localStorage['coursehub.auth.session']`.
   - Validates structure with `isAuthSession()` and treats a stored session as readable as long as `refreshExpiresAt > Date.now()` (allowing an expired access token to be refreshed on startup).
   - Cleans up legacy `sessionStorage['coursehub.auth.session']` entries.
 
-- **Token Refresh & Multi-Tab Sync (`src/stores/auth.ts`)**:
-  - Schedules a `setTimeout` refresh **60 seconds before `expiresAt`** (`ACCESS_TOKEN_REFRESH_BUFFER_MS = 60_000`).
+- **Token Refresh, Role State & Multi-Tab Sync (`src/stores/auth.ts`)**:
+  - Stores `account.role` (`'STUDENT' | 'TEACHER' | 'ADMIN'`) and exposes `isTeacher` computed.
+  - Schedules a `setTimeout` refresh **60 seconds before `expiresAt`** (`ACCESS_TOKEN_REFRESH_BUFFER_MS = 60_000`), and supports `refreshSession(force = true)` to immediately obtain a rotated JWT after a role upgrade.
   - Deduplicates concurrent refreshes in-tab via `refreshPromise` and across tabs via `navigator.locks.request('coursehub-auth-token-refresh', ...)`.
   - Before calling `POST /api/auth/refresh`, re-reads `localStorage` inside the lock in case another tab already rotated the token.
   - On `INVALID_REFRESH_TOKEN`, clears local session; on transient network/server errors, retains the refresh token and retries after 30 seconds (`REFRESH_RETRY_DELAY_MS = 30_000`).
@@ -120,9 +134,9 @@ Follows a clean unidirectional layering:
 | `/` | `home` | `HomeView.vue` (eager) | Public; still runs `auth.ensureValidSession()` |
 | `/auth` | `auth` | `AuthView.vue` (lazy) | Redirects to `student-overview` if valid session exists |
 | `/student/overview` | `student-overview` | `StudentOverviewView.vue` (lazy) | `requiresAuth: true` — redirects to `auth` if session invalid |
-| `/teacher/courses` | `teacher-courses-preview` | `TeacherCoursesView.vue` (lazy) | `mockPreview: true` — **bypasses `beforeEach` auth check** |
-| `/teacher/courses/:courseId` | `teacher-course-detail-preview` | `TeacherCourseDetailView.vue` (lazy) | `mockPreview: true` — **bypasses auth check** |
-| `/teacher/courses/:courseId/lessons/:lessonId` | `teacher-lesson-detail-preview` | `TeacherLessonDetailView.vue` (lazy) | `mockPreview: true` — **bypasses auth check** |
+| `/teacher/courses` | `teacher-courses` | `TeacherCoursesView.vue` (lazy) | `requiresAuth: true`, `allowedRoles: ['TEACHER', 'ADMIN']` — redirects non-teachers to `student-overview?teacherRequired=1` |
+| `/teacher/courses/:courseId` | `teacher-course-detail` | `TeacherCourseDetailView.vue` (lazy) | `requiresAuth: true`, `allowedRoles: ['TEACHER', 'ADMIN']` |
+| `/teacher/courses/:courseId/lessons/:lessonId` | `teacher-lesson-detail-preview` | `TeacherLessonDetailView.vue` (lazy) | Inherits `requiresAuth: true`, `allowedRoles: ['TEACHER', 'ADMIN']` (lesson editor content remains local preview) |
 | `/quiz` | `quiz-hub` | `QuizHubView.vue` (lazy) | `mockPreview: true` — **bypasses auth check** |
 | `/quiz/ai-generator` | `quiz-ai-generator` | `QuizAiGeneratorView.vue` (lazy) | `mockPreview: true` — **bypasses auth check** |
 | `/quiz/editor/:quizId` | `quiz-editor` | `QuizEditorView.vue` (lazy) | `mockPreview: true` — **bypasses auth check** |
@@ -144,20 +158,21 @@ Follows a clean unidirectional layering:
    - On `409 EMAIL_ALREADY_EXISTS`: switches `step` to `'login'` so the user can sign in.
 5. **Placeholders on `/auth`**: Clicking *"Tiếp tục với Google"* displays an inline "coming soon" notice; clicking *"Quên mật khẩu?"* opens `ForgotPasswordDialog.vue` whose form submission only sets a local notice string (no API call).
 
-### Flow B: Student Overview & Logout (`/student/overview`)
+### Flow B: Student Overview, Teacher Registration & Logout (`/student/overview`)
 1. Navigation guard ensures valid session (refreshing access token silently if within 60s of expiry or expired while refresh token is valid).
-2. `StudentOverviewView.vue` greets `auth.account?.firstName` and provides navigation to `/quiz` and `/`.
-3. Clicking *"Đăng ký trở thành giảng viên"* opens `BecomeTeacherDialog.vue` (UI-only preview; displays a notice on submit without calling backend).
-4. Clicking *"Đăng xuất"* calls `auth.logout()` (clears `localStorage`/timer immediately and fires best-effort `POST /api/auth/logout` with the refresh token) and redirects to `/auth`.
+2. `StudentOverviewView.vue` greets `auth.account?.firstName`, provides navigation to `/quiz` and `/`, and displays a role-upgrade notice if redirected from `/teacher/**` (`?teacherRequired=1`).
+3. For `STUDENT` accounts, clicking *"Đăng ký trở thành giảng viên"* opens `BecomeTeacherDialog.vue`, which fetches `GET /api/users/me/teacher-registration/config` (showing current 0 VND fee) and submits `expertise` + `motivation` to `POST /api/users/me/teacher-registration`, then calls `auth.refreshSession(true)` so the JWT and `auth.account.role` upgrade to `TEACHER` immediately.
+4. For `TEACHER`/`ADMIN` accounts (`auth.isTeacher`), `StudentOverviewView.vue` shows direct CTAs into `/teacher/courses` (*Teacher Studio*).
+5. Clicking *"Đăng xuất"* calls `auth.logout()` (clears `localStorage`/timer immediately and fires best-effort `POST /api/auth/logout` with the refresh token) and redirects to `/auth`.
 
-### Flow C: Teacher Course & Lesson Preview (`/teacher/courses/**` — Mock Only)
-1. **Course List (`TeacherCoursesView.vue`)**: Reads `useTeacherCoursesStore` initialized from `src/data/mock-teacher-courses.ts` (6 courses). Supports live Vietnamese locale-aware search, status filtering, sorting, pagination (`CoursePagination.vue`), summary KPIs (`CoursesSummary.vue`), and local status mutations (`submitForReview`, `hideCourse`) via confirmation dialogs. "Create course" and "Edit" dialogs are placeholders.
-2. **Course Detail (`TeacherCourseDetailView.vue`)**: Looks up course by `:courseId` from `useTeacherCoursesStore`. Displays 3 tabs:
-   - *Tổng quan*: Hardcoded overview copy + computed demo gross revenue (`price * students`).
-   - *Nội dung khóa học*: Hardcoded 3-section, 8-lesson curriculum in local component `ref` (supports navigating to lesson detail or deleting a lesson in memory via `window.confirm`).
-   - *Học viên*: Hardcoded 8 enrolled students in local `ref` with search and pagination.
-3. **Lesson Detail (`TeacherLessonDetailView.vue`)**: Uses hardcoded course/lesson/sections/comments state in local `ref`s. Allows toggling fake video playback, downloading inline `data:text/plain` mock attachments, editing lesson title/description/objectives in memory, replying to mock student comments, and building/inserting a local mock quiz into the outline. **All edits are lost on reload and no API calls occur.**
-4. **Sidebar (`TeacherSidebar.vue`)**: Hardcoded user *"Alex Morgan"*; links to `/teacher/courses` and `/quiz` via `<RouterLink>`, while remaining menu items are placeholders (`href="#"` with `@click.prevent`).
+### Flow C: Teacher Course Management (`/teacher/courses/**` — Live Courses API + Empty Content/Enrollment States)
+1. **Course List (`TeacherCoursesView.vue`)**: Protected by `requiresAuth: true` and `allowedRoles: ['TEACHER', 'ADMIN']`. Uses `TeacherTopbar.vue` (switch to student view, light/dark mode toggle, avatar dropdown) and `useTeacherCoursesStore` connected to `GET /api/courses/categories` and `GET /api/courses/teacher` (debounced search `q`, status filter, sort, numbered pagination via `CoursePagination.vue`, live `summary` KPIs in `CoursesSummary.vue`). Row action popovers are rendered via `<Teleport to="body">` with fixed viewport positioning to prevent table overflow clipping. Supports creating & editing courses via `CourseFormDialog.vue` (`POST`/`PUT`), deleting drafts (`DELETE`), hiding/unhiding, and enforcing the minimum-2-lessons review readiness alert before submission.
+2. **Course Detail (`TeacherCourseDetailView.vue`)**: Uses `TeacherTopbar.vue` and loads live course detail from `GET /api/courses/teacher/{courseId}` (survives page reload) with full edit, hide, unhide, and draft deletion. Displays 3 tabs:
+   - *Tổng quan*: Concise hero banner + full `pre-line` formatted `description`, category tags, and a 4-item publish readiness checklist highlighting the minimum 2 lessons requirement.
+   - *Nội dung khóa học*: Live empty state (all mock chapters/lessons removed) with a minimum-2-lessons alert pending `Content Service`.
+   - *Học viên*: Live empty state (0 students, all mock learners removed) pending `Enrollment Service`.
+3. **Lesson Detail (`TeacherLessonDetailView.vue`)**: Standalone preview-only lesson editor route (no `Content Service` API yet).
+4. **Sidebar (`TeacherSidebar.vue`)**: Displays live `auth.account` name, initials, role, and logout action, plus navigation to `/teacher/courses` and `/quiz`.
 
 ### Flow D: Quiz Studio & Player Preview (`/quiz/**` — Mock Only)
 1. **Quiz Hub (`QuizHubView.vue`)**: Reads `useQuizStore` (`src/stores/quiz.ts`) seeded from `src/data/mock-quizzes.ts`. Supports category filtering, search, joining a lobby by PIN, and browsing recent/AI quiz carousels.
