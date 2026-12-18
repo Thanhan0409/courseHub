@@ -8,6 +8,8 @@ import com.coursehub.auth.dto.LoginRequest;
 import com.coursehub.auth.dto.RefreshTokenRequest;
 import com.coursehub.auth.dto.RegisterRequest;
 import com.coursehub.auth.service.AuthService;
+import io.swagger.v3.oas.annotations.security.SecurityRequirement;
+import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
@@ -21,6 +23,7 @@ import org.springframework.web.bind.annotation.RestController;
 
 @RestController
 @RequestMapping("/api/auth")
+@Tag(name = "Auth", description = "Đăng ký, đăng nhập, refresh token, đăng xuất và JWKS")
 public class AuthController {
 
     private final AuthService authService;
@@ -57,6 +60,7 @@ public class AuthController {
     }
 
     @GetMapping("/me")
+    @SecurityRequirement(name = "bearerAuth")
     public AccountResponse me(@AuthenticationPrincipal Jwt jwt) {
         return authService.currentAccount(jwt.getSubject());
     }

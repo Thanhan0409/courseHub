@@ -53,6 +53,8 @@ services:
     environment:
       <<: *oracle-env
       USERS_PORT: "8082"
+      AUTH_SERVICE_URL: http://auth:8081
+      TEACHER_REGISTRATION_FEE: ${TEACHER_REGISTRATION_FEE:-0}
     ports:
       - "${USERS_PORT:-8082}:8082"
     <<: *host-gateway
@@ -76,6 +78,7 @@ services:
     environment:
       <<: *oracle-env
       COURSES_PORT: "8083"
+      AUTH_SERVICE_URL: http://auth:8081
     ports:
       - "${COURSES_PORT:-8083}:8083"
     <<: *host-gateway

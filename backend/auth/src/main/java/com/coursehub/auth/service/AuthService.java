@@ -109,7 +109,8 @@ public class AuthService {
                 account.getId().toString(),
                 account.getEmail(),
                 account.getFirstName(),
-                account.getLastName());
+                account.getLastName(),
+                account.getRole().name());
     }
 
     private AuthResponse authenticate(UserAccount account) {

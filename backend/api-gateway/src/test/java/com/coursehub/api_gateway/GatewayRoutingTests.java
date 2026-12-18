@@ -41,7 +41,10 @@ class GatewayRoutingTests {
                     boolean openApiRequest = requestPath.endsWith("/v3/api-docs");
                     String responseBody = openApiRequest
                             ? "{\"openapi\":\"3.1.0\",\"info\":{\"title\":\"" + service
-                                    + "\",\"version\":\"test\"},\"paths\":{}}"
+                                    + "\",\"version\":\"test\"},\"tags\":[{\"name\":\"" + service
+                                    + "\"}],\"paths\":{\"/api/" + service + "/ping\":{\"get\":{\"tags\":[\"" + service
+                                    + "\"],\"responses\":{\"200\":{\"description\":\"OK\"}}}}},\"components\":{\"schemas\":{\""
+                                    + service + "Dto\":{\"type\":\"object\"}},\"securitySchemes\":{\"bearerAuth\":{\"type\":\"http\",\"scheme\":\"bearer\",\"bearerFormat\":\"JWT\"}}}}"
                             : exchange.getRequestMethod() + "|" + exchange.getRequestURI() + "|" + body;
                     if (openApiRequest) {
                         exchange.getResponseHeaders().set("Content-Type", "application/json");
@@ -164,12 +167,22 @@ class GatewayRoutingTests {
                             .timeout(Duration.ofSeconds(10)).GET().build(),
                     HttpResponse.BodyHandlers.ofString());
             assertEquals(200, swaggerConfig.statusCode(), swaggerConfig.body());
-            assertTrue(swaggerConfig.body().contains("Auth"));
-            assertTrue(swaggerConfig.body().contains("Users"));
-            assertTrue(swaggerConfig.body().contains("Courses"));
-            assertTrue(swaggerConfig.body().contains("/api/auth/v3/api-docs"));
-            assertTrue(swaggerConfig.body().contains("/api/users/v3/api-docs"));
-            assertTrue(swaggerConfig.body().contains("/api/courses/v3/api-docs"));
+            assertTrue(swaggerConfig.body().contains("\"/api/v3/api-docs\""), swaggerConfig.body());
+            assertTrue(swaggerConfig.body().contains("\"persistAuthorization\":true"), swaggerConfig.body());
+            assertFalse(swaggerConfig.body().contains("\"urls\":["), swaggerConfig.body());
+
+            var unified = client.send(HttpRequest.newBuilder(gatewayUri("/api/v3/api-docs"))
+                            .timeout(Duration.ofSeconds(10)).GET().build(),
+                    HttpResponse.BodyHandlers.ofString());
+            assertEquals(200, unified.statusCode(), unified.body());
+            assertTrue(unified.body().contains("\"openapi\":\"3.1.0\""), unified.body());
+            assertTrue(unified.body().contains("\"/api/auth/ping\""), unified.body());
+            assertTrue(unified.body().contains("\"/api/users/ping\""), unified.body());
+            assertTrue(unified.body().contains("\"/api/courses/ping\""), unified.body());
+            assertTrue(unified.body().contains("\"authDto\""), unified.body());
+            assertTrue(unified.body().contains("\"usersDto\""), unified.body());
+            assertTrue(unified.body().contains("\"coursesDto\""), unified.body());
+            assertTrue(unified.body().contains("\"bearerAuth\""), unified.body());
 
             for (String service : UPSTREAMS.keySet()) {
                 String path = "/api/" + service + "/v3/api-docs";

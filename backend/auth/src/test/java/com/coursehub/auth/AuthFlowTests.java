@@ -32,6 +32,7 @@ import org.springframework.security.oauth2.jwt.JwtDecoder;
 import org.springframework.security.oauth2.jwt.JwtEncoder;
 import org.springframework.security.oauth2.jwt.JwtEncoderParameters;
 import org.springframework.security.oauth2.jwt.JwsHeader;
+import org.springframework.security.oauth2.jwt.NimbusJwtDecoder;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -100,11 +101,50 @@ class AuthFlowTests {
 
         var jwt = jwtDecoder.decode(loginToken);
         assertEquals(loggedIn.path("account").path("id").asText(), jwt.getSubject());
+        assertEquals("STUDENT", jwt.getClaimAsString("role"));
+        assertEquals("STUDENT", loggedIn.path("account").path("role").asText());
         assertEquals(JwtConfig.ISSUER, jwt.getClaimAsString("iss"));
         assertEquals(900, Duration.between(jwt.getIssuedAt(), jwt.getExpiresAt()).toSeconds());
         assertNotNull(jwt.getId());
         assertFalse(jwt.getClaims().containsKey("password"));
         assertFalse(jwt.getClaims().containsKey("passwordHash"));
+    }
+
+    @Test
+    void jwksEndpointExposesOnlyPublicKeyAndVerifiesIssuedJwt() throws Exception {
+        try (var client = HttpClient.newHttpClient()) {
+            var request = HttpRequest.newBuilder(uri("/.well-known/jwks.json"))
+                    .timeout(Duration.ofSeconds(10)).GET().build();
+            var response = client.send(request, HttpResponse.BodyHandlers.ofString());
+            assertEquals(200, response.statusCode(), response.body());
+
+            var keys = json(response).path("keys");
+            assertTrue(keys.isArray());
+            assertEquals(1, keys.size());
+
+            var key = keys.get(0);
+            assertEquals("RSA", key.path("kty").asText());
+            assertEquals("sig", key.path("use").asText());
+            assertEquals("RS256", key.path("alg").asText());
+            assertFalse(key.path("kid").asText().isBlank());
+            assertFalse(key.path("n").asText().isBlank());
+            assertFalse(key.path("e").asText().isBlank());
+            for (String privateField : List.of("d", "p", "q", "dp", "dq", "qi")) {
+                assertTrue(key.path(privateField).isMissingNode(),
+                        "JWKS must never expose private field: " + privateField);
+            }
+
+            var registration = post("/register", registration(email(), "LearnSpring123!"));
+            assertEquals(201, registration.statusCode(), registration.body());
+            var registered = json(registration);
+            String accessToken = registered.path("accessToken").asText();
+
+            var remoteDecoder = NimbusJwtDecoder.withJwkSetUri(uri("/.well-known/jwks.json").toString()).build();
+            var decoded = remoteDecoder.decode(accessToken);
+            assertEquals(registered.path("account").path("id").asText(), decoded.getSubject());
+            assertEquals("STUDENT", decoded.getClaimAsString("role"));
+            assertEquals(key.path("kid").asText(), decoded.getHeaders().get("kid"));
+        }
     }
 
     @Test
@@ -345,7 +385,8 @@ class AuthFlowTests {
         assertEquals("Bearer", response.path("tokenType").asText());
         assertEquals(900, response.path("expiresIn").asLong());
         assertEquals(604800, response.path("refreshTokenExpiresIn").asLong());
-        assertEquals(4, response.path("account").size());
+        assertEquals(5, response.path("account").size());
+        assertFalse(response.path("account").path("role").asText().isBlank());
         assertFalse(response.toString().contains("password"));
     }
 

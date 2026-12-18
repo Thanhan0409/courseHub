@@ -32,6 +32,7 @@ public class JwtService {
         var claims = JwtClaimsSet.builder()
                 .issuer(JwtConfig.ISSUER)
                 .subject(account.getId().toString())
+                .claim("role", account.getRole().name())
                 .issuedAt(now)
                 .expiresAt(now.plus(TOKEN_LIFETIME))
                 .id(UUID.randomUUID().toString())
@@ -42,7 +43,8 @@ public class JwtService {
                 account.getId().toString(),
                 account.getEmail(),
                 account.getFirstName(),
-                account.getLastName());
+                account.getLastName(),
+                account.getRole().name());
         return new AuthResponse(token.getTokenValue(), refreshToken, "Bearer", TOKEN_LIFETIME.toSeconds(),
                 refreshTokenExpiresIn, response);
     }
