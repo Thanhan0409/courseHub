@@ -27,6 +27,24 @@ Table AUTH_REFRESH_TOKEN {
   }
 }
 
+Table TEACHER_REGISTRATION {
+  registration_id number [pk]
+  user_id number [not null]
+  expertise varchar2(200) [not null]
+  motivation varchar2(1000) [not null]
+  fee_amount number [not null, default: 0]
+  currency varchar2(3) [not null, default: 'VND']
+  payment_status varchar2(30) [not null, default: 'FREE_WAIVED', note: 'FREE_WAIVED, PENDING_PAYMENT, PAID, FAILED, CANCELED']
+  status varchar2(20) [not null, default: 'COMPLETED', note: 'PENDING_PAYMENT, COMPLETED, CANCELED, REJECTED']
+  payment_order_ref varchar2(100) [unique]
+  created_at timestamp [not null]
+  completed_at timestamp
+
+  indexes {
+    user_id
+  }
+}
+
 Table COURSE {
   course_id number [pk]
   course_name varchar2(200) [not null]
@@ -297,6 +315,7 @@ Table ATTEMPT_REORDER_ITEM {
 }
 
 Ref: USER_ACCOUNT.user_id < AUTH_REFRESH_TOKEN.user_id [delete: cascade]
+Ref: USER_ACCOUNT.user_id < TEACHER_REGISTRATION.user_id [delete: cascade]
 Ref: USER_ACCOUNT.user_id < COURSE.teacher_id
 Ref: COURSE.course_id < CHAPTER.course_id
 Ref: COURSE.course_id - COURSE_THUMBNAIL.course_id

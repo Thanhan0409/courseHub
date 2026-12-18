@@ -4,7 +4,7 @@
 
 ## 1. Actual Implemented Architecture
 
-CourseHub currently implements a **browser SPA + Servlet API Gateway + Spring Boot microservices + centralized Flyway Oracle migration module** architecture where **only the Auth vertical slice is connected end-to-end (including live Oracle persistence)**, while `users` and `courses` are runnable scaffolds, the 25-table Oracle schema is managed by `backend/db-migration`, and Teacher Studio + Quiz Studio run on frontend mock data.
+CourseHub currently implements a **browser SPA + Servlet API Gateway + Spring Boot microservices (`auth`, `users`, `courses` with Oracle JPA & JWKS-based JWT/RBAC) + centralized Flyway Oracle migration module** architecture. The Auth vertical slice is connected end-to-end with the frontend, `users` and `courses` implement live Oracle-persisted backend APIs (verified via automated integration tests), the 26-table Oracle schema is managed by `backend/db-migration` (`V1`–`V3`), and Teacher Studio + Quiz Studio on the frontend still run on mock data.
 
 ```text
 +-------------------------------------------------------------------+
@@ -31,13 +31,15 @@ CourseHub currently implements a **browser SPA + Servlet API Gateway + Spring Bo
                  v                        v                         v
 +-------------------------+   +-----------------------+   +-----------------------+
 | backend/auth (8081)     |   | backend/users (8082)  |   | backend/courses (8083)|
-| - Spring Security       |   | - Spring WebMVC       |   | - Spring WebMVC       |
-|   OAuth2 Resource Srv   |   | - Spring Data JPA     |   | - Spring Data JPA     |
-| - Oracle JPA entities:  |   | - OpenAPI docs only   |   | - OpenAPI docs only   |
-|   UserAccount,          |   | - NO controllers yet  |   | - NO controllers yet  |
-|   AuthRefreshToken      |   | - NO entities yet     |   | - NO entities yet     |
-| - Ephemeral RSA-2048    |   | - Oracle JPA cfg'd    |   | - Oracle JPA cfg'd    |
-| - UTC TIMESTAMP config  |   |   (ddl-auto=none)     |   |   (ddl-auto=none)     |
+| - Spring Security       |<--+-- JWKS public key ----+---+-- JWKS public key     |
+|   OAuth2 Resource Srv   |   | - OAuth2 Resource Srv |   | - OAuth2 Resource Srv |
+| - RS256 JWT (+role)     |   |   (JWKS + ROLE_*)     |   |   (JWKS + RBAC)       |
+| - /.well-known/jwks.json|   | - /me & Teacher Reg   |   | - Categories &        |
+| - Oracle JPA entities:  |   |   (0 VND -> Payment)  |   |   Teacher Course CRUD |
+|   UserAccount,          |   | - Oracle JPA entities:|   |   & Submit/Hide/Unhide|
+|   AuthRefreshToken      |   |   UserAccount,        |   | - Oracle JPA entities:|
+| - Ephemeral RSA-2048    |   |   TeacherRegistration |   |   Course, Category,   |
+| - UTC TIMESTAMP config  |   | - UTC TIMESTAMP config|   |   Thumbnail, Review.. |
 +------------+------------+   +-----------+-----------+   +-----------+-----------+
              |                            |                           |
              +----------------------------+---------------------------+
@@ -46,12 +48,12 @@ CourseHub currently implements a **browser SPA + Servlet API Gateway + Spring Bo
              +--------------------------------------------------------+
              | Oracle Database (ojdbc11 23.26.4.0.0)                  |
              | Configured via backend/.env (SPRING_DATASOURCE_*)      |
-             | 25 tables managed by backend/db-migration (Flyway 12.4)|
+             | 26 tables managed by backend/db-migration (Flyway 12.4)|
              +----------------------------^---------------------------+
                                           | Flyway CLI / migrate.ps1
              +----------------------------+---------------------------+
              | backend/db-migration (Maven Flyway plugin, non-HTTP)   |
-             | V1 (24 tables) + V2 (AUTH_REFRESH_TOKEN + USER_ACCOUNT)|
+             | V1 (24 tables) + V2 (Auth/Role) + V3 (TeacherReg+18Cat)|
              +--------------------------------------------------------+
 ```
 
@@ -70,27 +72,30 @@ CourseHub currently implements a **browser SPA + Servlet API Gateway + Spring Bo
   - `courses`: `${COURSES_SERVICE_URL:http://localhost:${COURSES_PORT:8083}}` for `Path=/api/courses/**`
   - Gateway preserves the exact original path, query string, HTTP method, and request body (verified by `GatewayRoutingTests.java`).
   - Under Docker Compose (`backend/compose.yml`), `api-gateway` receives container DNS overrides (`AUTH_SERVICE_URL=http://auth:8081`, `USERS_SERVICE_URL=http://users:8082`, `COURSES_SERVICE_URL=http://courses:8083`) and waits for all downstream services to report `service_healthy`.
-- **Service-to-Service Communication**: **None implemented**. No REST client (`RestClient`, `WebClient`, OpenFeign), gRPC, or message broker (Kafka/RabbitMQ) exists in any `pom.xml` or Java source file.
+- **Service-to-Service Communication**: `users` and `courses` lazily fetch `auth`'s RSA public key via HTTP `GET ${AUTH_SERVICE_URL}/api/auth/.well-known/jwks.json` using Spring Security's `NimbusJwtDecoder.withJwkSetUri(...)` (cached in memory). No business REST client (`RestClient`/`WebClient`/OpenFeign), gRPC, or message broker (Kafka/RabbitMQ) exists yet.
 - **Service Discovery**: **None implemented** (static URLs / environment variables only; no Eureka/Consul).
 
 ### Documentation vs. Implementation Discrepancies Found
-1. **Ephemeral JWT Signing Keys**: While `backend/auth` now persists accounts (`USER_ACCOUNT`) and hashed refresh tokens (`AUTH_REFRESH_TOKEN`) in Oracle so accounts and refresh tokens survive service restarts, `JwtConfig.java` still generates an ephemeral in-memory RSA-2048 keypair at startup (restarting `auth` invalidates active 15-minute access JWTs until clients refresh).
-2. **Gateway Security**: `GatewayCorsConfiguration.java` implements CORS for `http://localhost:5173`, while Gateway JWT verification is **not** implemented yet (JWT verification currently runs only in `backend/auth`).
-3. **Auth `/me` Endpoint Usage**: `backend/auth` implements `GET /api/auth/me`, but the frontend does not currently call `/api/auth/me` (user account info is taken from `AuthResponse` and persisted in `localStorage`).
+1. **Ephemeral JWT Signing Keys**: While `backend/auth` persists accounts (`USER_ACCOUNT`) and hashed refresh tokens (`AUTH_REFRESH_TOKEN`) in Oracle and publishes its public RSA key via `GET /api/auth/.well-known/jwks.json`, `JwtConfig.java` still generates an ephemeral in-memory RSA-2048 keypair at startup (restarting `auth` rotates the `kid` and invalidates active 15-minute access JWTs until clients refresh).
+2. **Gateway Security**: `GatewayCorsConfiguration.java` implements CORS for `http://localhost:5173`, while Gateway JWT verification is **not** implemented (JWT signature, issuer, expiration, and RBAC validation run inside each Resource Server: `auth`, `users`, and `courses`).
+3. **Frontend Wiring Gap**: `GET /api/auth/me`, `backend/users` (`/api/users/me/**`), and `backend/courses` (`/api/courses/categories`, `/api/courses/teacher/**`) are implemented on the backend, but frontend views (`BecomeTeacherDialog.vue`, `TeacherCoursesView.vue`, `TeacherCourseDetailView.vue`) still operate on mock preview state.
 
 ## 3. Important Design Patterns Identified
 
 ### Backend Patterns
 1. **API Gateway / Reverse Proxy Pattern** (`backend/api-gateway/`): Single entry point consolidating routing, CORS policy, and OpenAPI documentation (`/api/docs`) across services using Spring Cloud Gateway **WebMVC** (servlet stack, not reactive WebFlux).
-2. **Layered Service Architecture (in `auth`)**: `Controller` → `Service` → `Repository` (Spring Data `JpaRepository`) → `Model` (JPA `@Entity` classes mapped 1-to-1 to Oracle tables `UserAccount`, `AuthRefreshToken`), with explicit separation of HTTP `dto` records from JPA entities and centralized error mapping via `@RestControllerAdvice` (`AuthExceptionHandler`).
-3. **Database-Enforced Uniqueness & Atomic Concurrency** (`AuthService.register`, `RefreshTokenRepository.consumeByTokenHash`):
-   - Duplicate registration races are enforced by Oracle's `UX_USER_ACCOUNT_EMAIL` unique constraint (`saveAndFlush` + `DataIntegrityViolationException` → `409 EMAIL_ALREADY_EXISTS`).
-   - Concurrent refresh token rotation is enforced atomically via a single JPQL `UPDATE ... SET revokedAt = :now WHERE tokenHash = :hash AND revokedAt IS NULL AND expiresAt > :now`, wrapped in `@Transactional` on `AuthService.refresh(...)`.
-4. **Input Normalization in Compact Record Constructors** (`CheckEmailRequest`, `LoginRequest`, `RegisterRequest`): Java `record` compact constructors trim/lowercase inputs *before* Bean Validation executes.
-5. **Stateless Access JWT + Persistent Rotating Opaque Refresh Token** (`JwtConfig`, `JwtService`, `RefreshTokenService`):
-   - Short-lived asymmetric RS256 access tokens (15 min) validated via Spring Security OAuth2 Resource Server.
-   - Single-use 256-bit random refresh tokens (7 days) persisted in Oracle `AUTH_REFRESH_TOKEN` only as SHA-256 Base64URL hashes, with atomic single-use rotation and idempotent logout revocation (`REVOKED_AT`).
-6. **Injectable `Clock` Bean & UTC JDBC Mapping** (`JwtConfig.clock()`, `backend/auth/src/main/resources/application.properties`): Enables deterministic UTC timestamp handling with `hibernate.jdbc.time_zone=UTC` and `hibernate.type.preferred_instant_jdbc_type=TIMESTAMP` for Oracle `TIMESTAMP` columns.
+2. **Layered Service Architecture (`auth`, `users`, `courses`)**: `Controller` → `Service` → `Repository` (Spring Data `JpaRepository` + `JpaSpecificationExecutor` in `courses`) → `Model` (bounded-context JPA `@Entity` classes mapped 1-to-1 to Oracle tables), with explicit separation of HTTP `dto` records from JPA entities and centralized error mapping via `@RestControllerAdvice`.
+3. **Database-Enforced Uniqueness, Pessimistic Locking & Atomic Concurrency**:
+   - Duplicate registration races in `auth` are enforced by Oracle's `UX_USER_ACCOUNT_EMAIL` unique constraint (`saveAndFlush` + `DataIntegrityViolationException` → `409 EMAIL_ALREADY_EXISTS`).
+   - Concurrent refresh token rotation in `auth` is enforced atomically via a single JPQL `UPDATE ... WHERE tokenHash = :hash AND revokedAt IS NULL AND expiresAt > :now` inside `@Transactional`.
+   - Concurrent teacher registration in `users` is guarded by `@Lock(LockModeType.PESSIMISTIC_WRITE)` (`SELECT ... FOR UPDATE`) on `UserAccountRepository.findByIdForUpdate` inside `@Transactional`.
+   - Category replacement in `courses` explicitly calls `courseCategoryRepository.flush()` after `deleteByCourseId` before inserting updated links to satisfy Oracle's `UX_COURSE_CATEGORY_PAIR` constraint, and list endpoints batch-load related categories/thumbnails/reviews via `IN (...)` queries to avoid N+1 queries.
+4. **Input Normalization in Compact Record Constructors**: Java `record` compact constructors trim/normalize inputs *before* Bean Validation executes across `auth`, `users`, and `courses`.
+5. **Stateless RS256 Access JWT (JWKS + RBAC) + Persistent Rotating Opaque Refresh Token**:
+   - Short-lived asymmetric RS256 access tokens (15 min) carrying `iss`, `sub`, and `role` claims are signed by `auth`, exposed via `GET /api/auth/.well-known/jwks.json`, and verified independently by `users` and `courses` with `JwtAuthenticationConverter` mapping `role` → `ROLE_*`.
+   - After a 0 VND student-to-teacher upgrade in `users`, calling `POST /api/auth/refresh` issues a fresh Access JWT reflecting the new `TEACHER` role from Oracle DB.
+   - Single-use 256-bit random refresh tokens (7 days) persisted in Oracle `AUTH_REFRESH_TOKEN` only as SHA-256 Base64URL hashes.
+6. **Injectable `Clock` Bean & UTC JDBC Mapping**: Configured across `auth`, `users`, and `courses` with `hibernate.jdbc.time_zone=UTC` and `hibernate.type.preferred_instant_jdbc_type=TIMESTAMP` for Oracle `TIMESTAMP` columns.
 
 ### Frontend Patterns
 1. **Strict Layered Client Architecture (Auth slice)**:

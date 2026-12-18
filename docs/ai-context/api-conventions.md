@@ -9,22 +9,23 @@ Verified from `backend/api-gateway/src/main/resources/application.properties` an
 - **Gateway base URL (local)**: `http://localhost:8000` (configured on frontend via `VITE_API_BASE_URL` in `frontend/.env.example`).
 - **Path-prefix routing (full path preserved)**:
   - `/api/auth/**` → `auth` service (default `http://localhost:8081`)
-  - `/api/users/**` → `users` service (default `http://localhost:8082`) — *no business endpoints implemented yet*
-  - `/api/courses/**` → `courses` service (default `http://localhost:8083`) — *no business endpoints implemented yet*
+  - `/api/users/**` → `users` service (default `http://localhost:8082`)
+  - `/api/courses/**` → `courses` service (default `http://localhost:8083`)
 - **CORS Policy (Gateway)**:
   - Allowed origin: `http://localhost:5173`
   - Allowed methods: `GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `OPTIONS`
   - Allowed headers: `Authorization`, `Content-Type`
   - Credentials (`cookies`): `false`
 - **OpenAPI / Swagger Endpoints**:
-  - Gateway Swagger UI: `GET /api/docs`
-  - Service specs (proxied via Gateway):
+  - Gateway Unified Swagger UI: `GET /api/docs` (single-page unified view backed by `GET /api/v3/api-docs` with `persist-authorization=true` and shared HTTP Bearer JWT `bearerAuth` across `Auth`, `Users`, `Courses - Categories`, and `Courses - Teacher`)
+  - Unified OpenAPI spec (merged by `AggregatedOpenApiController`): `GET /api/v3/api-docs`
+  - Individual service specs (still proxied via Gateway):
     - `GET /api/auth/v3/api-docs` (public)
-    - `GET /api/users/v3/api-docs` (public; no business operations yet)
-    - `GET /api/courses/v3/api-docs` (public; no business operations yet)
+    - `GET /api/users/v3/api-docs` (public)
+    - `GET /api/courses/v3/api-docs` (public)
 - **Health Endpoints**:
   - Gateway: `GET http://localhost:8000/actuator/health` (public; not forwarded upstream).
-  - Direct service actuator endpoints (`8081`/`8082`/`8083`): Note that `auth`'s `/actuator/health` requires Bearer authentication (`RegistrationTests#keepsOtherEndpointsProtected`), whereas `users` and `courses` have no Spring Security starter yet.
+  - Direct service actuator endpoints (`8081`/`8082`/`8083`): `auth`'s `/actuator/health` requires Bearer authentication (`RegistrationTests#keepsOtherEndpointsProtected`); `users` and `courses` explicitly permit `GET /actuator/health` in `SecurityConfig` for orchestrator/Docker healthchecks.
 
 ---
 
@@ -41,6 +42,38 @@ All JSON POST endpoints expect `Content-Type: application/json`.
 | `POST` | `/api/auth/refresh` | None (`permitAll`) | `RefreshTokenRequest` | `200 OK` → `AuthResponse` | Yes (`authApi.refresh`) |
 | `POST` | `/api/auth/logout` | None (`permitAll`) | `RefreshTokenRequest` | `204 No Content` (empty body) | Yes (`authApi.logout`) |
 | `GET` | `/api/auth/me` | `Authorization: Bearer <RS256 JWT>` | None | `200 OK` → `AccountResponse` | **No** (implemented on backend only) |
+| `GET` | `/api/auth/.well-known/jwks.json` | None (`permitAll`) | None | `200 OK` → RSA Public JWK Set JSON | Consumed by `users` & `courses` Resource Servers |
+
+---
+
+## 2B. Implemented Business Endpoints (`backend/users`)
+
+Base path: `/api/users` (`backend/users/src/main/java/com/coursehub/users/controller/UsersController.java`). All business endpoints require a valid Bearer JWT verified via `auth` JWKS.
+
+| Method | Path | Auth Required | Request DTO | Success Status & Response DTO | Frontend Consumed? |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| `GET` | `/api/users/me` | Bearer JWT (any role) | None | `200 OK` → `UserProfileResponse` | **No** |
+| `GET` | `/api/users/me/teacher-registration/config` | Bearer JWT (any role) | None | `200 OK` → `TeacherRegistrationConfigResponse` (`feeAmount: 0`, `currency: "VND"`, `paymentRequired`, `currentRole`, `eligible`) | **No** |
+| `GET` | `/api/users/me/teacher-registration` | Bearer JWT (any role) | None | `200 OK` → `List<TeacherRegistrationResponse>` | **No** |
+| `POST` | `/api/users/me/teacher-registration` | Bearer JWT (`STUDENT`, `ACTIVE`) | `TeacherRegistrationRequest` (`expertise`, `motivation`) | `201 Created` → `TeacherRegistrationResponse` (`status: "COMPLETED"`, `paymentStatus: "FREE_WAIVED"`, `newRole: "TEACHER"`); client then calls `POST /api/auth/refresh` for updated JWT role | **No** (`BecomeTeacherDialog.vue` not yet wired) |
+
+---
+
+## 2C. Implemented Business Endpoints (`backend/courses`)
+
+Base paths: `/api/courses/categories` (`CategoryController.java`) and `/api/courses/teacher` (`TeacherCourseController.java`).
+
+| Method | Path | Auth Required | Request DTO / Query Params | Success Status & Response DTO | Frontend Consumed? |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| `GET` | `/api/courses/categories` | None (`permitAll`) | None | `200 OK` → `List<CategoryResponse>` (18 seeded categories) | **No** |
+| `POST` | `/api/courses/teacher` | Bearer JWT (`TEACHER` or `ADMIN`) | `CourseRequest` (`courseName`, `description`, `price >= 0`, `categoryIds`, optional `thumbnail`) | `201 Created` → `CourseResponse` (`status: "DRAFT"`) | **No** |
+| `GET` | `/api/courses/teacher` | Bearer JWT (`TEACHER` or `ADMIN`) | Query: `q`, `status`, `sort` (`updated_desc` \| `updated_asc` \| `name_asc`), `page` (0-based), `size` (1–50) | `200 OK` → `TeacherCoursePageResponse` (`items`, pagination, `summary`) | **No** |
+| `GET` | `/api/courses/teacher/{courseId}` | Bearer JWT (`TEACHER` or `ADMIN`, owner only) | Path: `courseId` | `200 OK` → `CourseResponse` (includes `categories`, `thumbnail`, `latestReview`) | **No** |
+| `PUT` | `/api/courses/teacher/{courseId}` | Bearer JWT (`TEACHER` or `ADMIN`, owner only; blocked while `PENDING`) | `CourseRequest` | `200 OK` → `CourseResponse` | **No** |
+| `DELETE` | `/api/courses/teacher/{courseId}` | Bearer JWT (`TEACHER` or `ADMIN`, owner only; `DRAFT` only) | Path: `courseId` | `204 No Content` | **No** |
+| `POST` | `/api/courses/teacher/{courseId}/submit` | Bearer JWT (`TEACHER` or `ADMIN`, owner only; `DRAFT`/`REJECTED` only) | Path: `courseId` | `200 OK` → `CourseResponse` (`status: "PENDING"`, inserts `COURSE_REVIEW`) | **No** |
+| `POST` | `/api/courses/teacher/{courseId}/hide` | Bearer JWT (`TEACHER` or `ADMIN`, owner only; `PUBLISHED` only) | Path: `courseId` | `200 OK` → `CourseResponse` (`status: "HIDDEN"`) | **No** |
+| `POST` | `/api/courses/teacher/{courseId}/unhide` | Bearer JWT (`TEACHER` or `ADMIN`, owner only; `HIDDEN` only) | Path: `courseId` | `200 OK` → `CourseResponse` (`status: "PUBLISHED"`) | **No** |
 
 ---
 
@@ -97,10 +130,12 @@ All JSON POST endpoints expect `Content-Type: application/json`.
      "id": "1",
      "email": "student@example.com",
      "firstName": "An",
-     "lastName": "Nguyễn"
+     "lastName": "Nguyễn",
+     "role": "STUDENT"
    }
    ```
    - `id` is the stringified numeric `USER_ACCOUNT.USER_ID` from Oracle (`String`).
+   - `role` is `"STUDENT"`, `"TEACHER"`, or `"ADMIN"`.
    - Never includes `password` or `passwordHash`.
 
 3. **`AuthResponse`** (`AuthResponse.java`)
@@ -115,7 +150,8 @@ All JSON POST endpoints expect `Content-Type: application/json`.
        "id": "1",
        "email": "student@example.com",
        "firstName": "An",
-       "lastName": "Nguyễn"
+       "lastName": "Nguyễn",
+       "role": "STUDENT"
      }
    }
    ```
@@ -150,8 +186,24 @@ Verified from `ApiError.java`, `AuthExceptionHandler.java`, `SecurityConfig.java
 | `403` | `FORBIDDEN` | `SecurityConfig` accessDeniedHandler | Authenticated request denied access |
 | `409` | `EMAIL_ALREADY_EXISTS` | `AuthExceptionHandler.handleDuplicateEmail` | Duplicate normalized email on `/register` (including concurrent race) |
 
+### Verified Error Codes (`backend/users` & `backend/courses`)
+| HTTP Status | `code` | Source | Trigger Condition |
+| :--- | :--- | :--- | :--- |
+| `400` | `VALIDATION_FAILED` | `UsersExceptionHandler` / `CoursesExceptionHandler` | `@Valid` constraint failure on request DTOs |
+| `400` | `INVALID_JSON` | `UsersExceptionHandler` / `CoursesExceptionHandler` | Malformed or missing JSON request body |
+| `400` | `INVALID_PARAMETER` | `CoursesExceptionHandler.handleTypeMismatch` | Invalid query/path enum or numeric parameter (e.g., invalid `status` or `courseId`) |
+| `400` | `INVALID_CATEGORY` | `CoursesExceptionHandler.handleInvalidCategory` | One or more `categoryIds` do not exist in `CATEGORY` |
+| `401` | `UNAUTHORIZED` | `SecurityConfig.unauthorized` | Missing, malformed, expired, bad signature, or wrong-issuer Bearer JWT |
+| `403` | `FORBIDDEN` | `SecurityConfig` accessDeniedHandler | Authenticated user lacks required role (e.g. `STUDENT` calling `/api/courses/teacher/**`) |
+| `403` | `ACCOUNT_BANNED` | `UsersExceptionHandler.handleUserBanned` | Banned user calling `/api/users/me/**` |
+| `404` | `USER_NOT_FOUND` | `UsersExceptionHandler.handleUserNotFound` | JWT `sub` missing/non-numeric or no matching `USER_ACCOUNT` row |
+| `404` | `COURSE_NOT_FOUND` | `CoursesExceptionHandler.handleNotFound` | Course does not exist or is not owned by the authenticated teacher |
+| `409` | `ALREADY_A_TEACHER` | `UsersExceptionHandler.handleAlreadyTeacher` | Non-student (`TEACHER` or `ADMIN`) attempting teacher registration |
+| `409` | `INVALID_COURSE_STATE` | `CoursesExceptionHandler.handleInvalidState` | Action disallowed in current course status (editing `PENDING`, deleting non-`DRAFT`, submitting without description/category or from invalid state, hiding non-`PUBLISHED`, unhiding non-`HIDDEN`) |
+| `501` | `PAYMENT_SERVICE_NOT_AVAILABLE` | `UsersExceptionHandler.handlePaymentNotAvailable` | `coursehub.teacher.registration-fee > 0` configured before Payment Service integration |
+
 ### Missing / Unimplemented APIs Referenced by Frontend Placeholders
 - Password reset request & confirm endpoints (`ForgotPasswordDialog.vue` — not implemented).
 - Google OAuth login endpoint (`AuthView.vue` — not implemented).
-- Become-a-teacher application / role upgrade endpoints (`BecomeTeacherDialog.vue` — not implemented).
-- Users and Courses CRUD/review/enrollment/lesson/quiz APIs (`backend/users`, `backend/courses` — not implemented).
+- Public student course catalog (`GET /api/courses`), admin course review (`approve`/`reject`), curriculum (`Content Service`), enrollment, payment, and quiz APIs — not implemented yet.
+- Frontend integration for already-implemented backend endpoints (`BecomeTeacherDialog.vue` → `/api/users/me/teacher-registration`; Teacher Studio views → `/api/courses/teacher/**`).

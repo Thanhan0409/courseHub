@@ -20,15 +20,12 @@ All three business backend modules (`auth`, `users`, `courses`) and the migratio
   spring.datasource.driver-class-name=oracle.jdbc.OracleDriver
   spring.jpa.hibernate.ddl-auto=none
   spring.jpa.open-in-view=false
-  ```
-  `backend/auth/src/main/resources/application.properties` additionally sets:
-  ```properties
   spring.jpa.properties.hibernate.jdbc.time_zone=UTC
   spring.jpa.properties.hibernate.type.preferred_instant_jdbc_type=TIMESTAMP
   ```
-  (ensuring Hibernate 7 maps Java `Instant` to Oracle `TIMESTAMP` columns in UTC without `ORA-18716`).
+  (ensuring Hibernate 7 maps Java `Instant` to Oracle `TIMESTAMP` columns in UTC without `ORA-18716` across `auth`, `users`, and `courses`).
 - **Environment Files**:
-  - `backend/.env.example` documents the 3 required keys (`SPRING_DATASOURCE_URL`, `SPRING_DATASOURCE_USERNAME`, `SPRING_DATASOURCE_PASSWORD`) plus optional Docker and port override variables (`DOCKER_DATASOURCE_URL`, `ORACLE_DOCKER_PORT`, `GATEWAY_PORT`, `AUTH_PORT`, `USERS_PORT`, `COURSES_PORT`).
+  - `backend/.env.example` documents the 3 required keys (`SPRING_DATASOURCE_URL`, `SPRING_DATASOURCE_USERNAME`, `SPRING_DATASOURCE_PASSWORD`) plus optional Docker, port, and feature override variables (`DOCKER_DATASOURCE_URL`, `ORACLE_DOCKER_PORT`, `GATEWAY_PORT`, `AUTH_PORT`, `USERS_PORT`, `COURSES_PORT`, `TEACHER_REGISTRATION_FEE`).
   - `backend/.env` is local and gitignored via `.gitignore` (values intentionally redacted).
 - **Schema Control**: Hibernate DDL auto-mutation is explicitly disabled (`spring.jpa.hibernate.ddl-auto=none`) so schema evolution is managed exclusively by Flyway in `backend/db-migration/`.
 
@@ -36,13 +33,13 @@ All three business backend modules (`auth`, `users`, `courses`) and the migratio
 
 ## 2. Relational Schema, JPA Entities & Runtime Storage
 
-### Relational Oracle Schema (25 Tables — Implemented in Flyway Migrations `V1` + `V2`)
-Defined as the authoritative migrations in `backend/db-migration/src/main/resources/db/migration/V1__init_coursehub_schema.sql` and `V2__add_auth_refresh_token_and_update_user_account.sql` (ERD synced in `docs/database/coursehub.dbml`; `backend/CourseHubDB.sql` retains the V1 baseline reference copy):
+### Relational Oracle Schema (26 Tables — Implemented in Flyway Migrations `V1` + `V2` + `V3`)
+Defined as the authoritative migrations in `backend/db-migration/src/main/resources/db/migration/V1__init_coursehub_schema.sql`, `V2__add_auth_refresh_token_and_update_user_account.sql`, and `V3__add_teacher_registration_and_seed_categories.sql` (ERD synced in `docs/database/coursehub.dbml`; `backend/CourseHubDB.sql` retains the V1 baseline reference copy):
 
-| Domain Group | Tables (25 total) | Key Constraints & Relationships |
+| Domain Group | Tables (26 total) | Key Constraints & Relationships |
 | :--- | :--- | :--- |
-| **Accounts & Auth (2)** | `USER_ACCOUNT`, `AUTH_REFRESH_TOKEN` | `USER_ACCOUNT`: Identity PK `USER_ID`, unique `EMAIL`, `ROLE` (`STUDENT`, `TEACHER`, `ADMIN`, default `'STUDENT'`), `STATUS` (`ACTIVE`, `BANNED`), nullable `PHONE` (`VARCHAR2(20 CHAR)`) & `AVATAR_URL` (`VARCHAR2(2000 CHAR)`). `AUTH_REFRESH_TOKEN`: Identity PK `TOKEN_ID`, FK `USER_ID` → `USER_ACCOUNT(USER_ID)` `ON DELETE CASCADE`, unique `TOKEN_HASH` (`VARCHAR2(64 CHAR)`), `EXPIRES_AT`, `CREATED_AT`, nullable `REVOKED_AT`, indexes `IX_AUTH_REFRESH_TOKEN_USER` & `IX_AUTH_REFRESH_TOKEN_EXPIRES`. |
-| **Courses & Content (8)** | `CATEGORY`, `COURSE`, `COURSE_THUMBNAIL`, `COURSE_CATEGORY`, `CHAPTER`, `LESSON`, `LESSON_RESOURCE`, `COURSE_REVIEW` | `COURSE.TEACHER_ID` → `USER_ACCOUNT`; `COURSE_THUMBNAIL` shares PK `COURSE_ID` (1-1 with `COURSE`); `COURSE_CATEGORY` unique `(COURSE_ID, CATEGORY_ID)`; `COURSE.STATUS` (`DRAFT`, `PENDING`, `PUBLISHED`, `REJECTED`, `HIDDEN`); `COURSE_REVIEW` tracks `SUBMITTED_BY` / `REVIEWED_BY` (`PENDING`, `APPROVED`, `REJECTED`). |
+| **Accounts, Auth & Role Upgrades (3)** | `USER_ACCOUNT`, `AUTH_REFRESH_TOKEN`, `TEACHER_REGISTRATION` | `USER_ACCOUNT`: Identity PK `USER_ID`, unique `EMAIL`, `ROLE` (`STUDENT`, `TEACHER`, `ADMIN`, default `'STUDENT'`), `STATUS` (`ACTIVE`, `BANNED`), nullable `PHONE` & `AVATAR_URL`. `AUTH_REFRESH_TOKEN`: Identity PK `TOKEN_ID`, FK `USER_ID` → `USER_ACCOUNT(USER_ID)` `ON DELETE CASCADE`, unique `TOKEN_HASH`, `EXPIRES_AT`, `CREATED_AT`, nullable `REVOKED_AT`. `TEACHER_REGISTRATION`: Identity PK `REGISTRATION_ID`, FK `USER_ID` → `USER_ACCOUNT(USER_ID)` `ON DELETE CASCADE`, `EXPERTISE` (`200 CHAR`), `MOTIVATION` (`1000 CHAR`), `FEE_AMOUNT >= 0` (`NUMBER(14,0)`), `CURRENCY` (`'VND'`), `PAYMENT_STATUS` (`FREE_WAIVED`, `PENDING_PAYMENT`, `PAID`, `FAILED`, `CANCELED`), `STATUS` (`PENDING_PAYMENT`, `COMPLETED`, `CANCELED`, `REJECTED`), nullable unique `PAYMENT_ORDER_REF`, index `IX_TEACHER_REG_USER_ID`. |
+| **Courses & Content (8)** | `CATEGORY` (18 seeded rows across K-12 & career domains in `V3`), `COURSE`, `COURSE_THUMBNAIL`, `COURSE_CATEGORY`, `CHAPTER`, `LESSON`, `LESSON_RESOURCE`, `COURSE_REVIEW` | `COURSE.TEACHER_ID` → `USER_ACCOUNT`; `COURSE_THUMBNAIL` shares PK `COURSE_ID` (1-1 with `COURSE`); `COURSE_CATEGORY` unique `(COURSE_ID, CATEGORY_ID)`; `COURSE.STATUS` (`DRAFT`, `PENDING`, `PUBLISHED`, `REJECTED`, `HIDDEN`); `COURSE_REVIEW` tracks `SUBMITTED_BY` / `REVIEWED_BY` (`PENDING`, `APPROVED`, `REJECTED`). |
 | **Orders, Payments & Enrollment (4)** | `COURSE_ORDER`, `PAYMENT`, `PAYMENT_EVENT`, `ENROLLMENT` | `COURSE_ORDER.ORDER_REFERENCE` unique, `AMOUNT` `NUMBER(14, 0)`, `CURRENCY` default `'VND'`, `STATUS` (`PENDING_PAYMENT`, `PAID`, `FAILED`, `CANCELED`, `REFUNDED_PARTIAL`, `REFUNDED_FULL`); `PAYMENT` unique `IDEMPOTENCY_KEY` & `MERCHANT_TXN_REF`; `PAYMENT_EVENT` unique `EVENT_FINGERPRINT` & `SIGNATURE_VALID` (`Y`/`N`); `ENROLLMENT` unique `(STUDENT_ID, COURSE_ID)`, nullable unique `ORDER_ID` with FK `ENROLLMENT(ORDER_ID)` → `COURSE_ORDER(ORDER_ID)` (supports free enrollments with `ORDER_ID IS NULL`). |
 | **Learning Progress (1)** | `LESSON_PROGRESS` | Unique `(ENROLLMENT_ID, LESSON_ID)`, `STATUS` (`IN_PROGRESS`, `COMPLETED`), `LAST_POSITION_SECONDS >= 0`. |
 | **Quizzes & Attempts (10)** | `QUIZ`, `QUESTION`, `QUESTION_OPTION`, `QUESTION_TEXT_ANSWER`, `QUESTION_NUMERIC_RULE`, `QUESTION_REORDER_ITEM`, `QUIZ_ATTEMPT`, `ATTEMPT_ANSWER`, `ATTEMPT_ANSWER_OPTION`, `ATTEMPT_REORDER_ITEM` | `QUESTION.QUESTION_TYPE` (`SINGLE_CHOICE`, `MULTIPLE_CHOICE`, `TEXT`, `REORDER`, `NUMERIC`); `QUESTION_NUMERIC_RULE` shares PK `QUESTION_ID` (1-1); `QUIZ_ATTEMPT` unique `(QUIZ_ID, STUDENT_ID, ATTEMPT_NUMBER)`; composite PKs and composite FKs `(ATTEMPT_ANSWER_ID, QUESTION_ID)` & `(OPTION_ID / REORDER_ITEM_ID, QUESTION_ID)` on `ATTEMPT_ANSWER_OPTION` and `ATTEMPT_REORDER_ITEM` guarantee selected options/items belong to the answered question. |
@@ -56,8 +53,16 @@ Defined as the authoritative migrations in `backend/db-migration/src/main/resour
      - Repository: `AccountRepository extends JpaRepository<UserAccount, Long>` (`findByEmail`).
   2. **`AuthRefreshToken` (`backend/auth/src/main/java/com/coursehub/auth/model/AuthRefreshToken.java`)** → `@Table(name = "AUTH_REFRESH_TOKEN")`, Identity PK `TOKEN_ID` (`Long`), scalar `USER_ID` (`Long`), unique `TOKEN_HASH` (Base64URL-encoded SHA-256 digest of 32-byte random token), `EXPIRES_AT`, `CREATED_AT`, `REVOKED_AT`.
      - Repository: `RefreshTokenRepository extends JpaRepository<AuthRefreshToken, Long>` (`findByTokenHash`, `findByUserId`, atomic `@Modifying` `consumeByTokenHash`, idempotent `revokeByTokenHash`, `deleteExpiredByUserId`).
-- **Not yet implemented in `backend/users` and `backend/courses`**: Zero JPA `@Entity` classes or `JpaRepository` interfaces in `users` and `courses`.
-- **Missing schema tables for planned future features**: No `QUESTION_THREAD`/`MESSAGE` (Q&A), `LIVE_SESSION`, `NOTIFICATION`, or `AUDIT_LOG` tables yet (to be added in future `V3__...` migrations when those features are implemented).
+- **Implemented in `backend/users`**:
+  1. **`UserAccount` (`backend/users/src/main/java/com/coursehub/users/model/UserAccount.java`)** → Bounded-context mapping of `USER_ACCOUNT` omitting `PASSWORD_HASH`, with `promoteToTeacher(Instant)` domain method. Repository: `UserAccountRepository` (`findByIdForUpdate` using `@Lock(LockModeType.PESSIMISTIC_WRITE)`).
+  2. **`TeacherRegistration` (`backend/users/src/main/java/com/coursehub/users/model/TeacherRegistration.java`)** → `@Table(name = "TEACHER_REGISTRATION")` with `PaymentStatus` and `Status` enums and `completedFree(...)` factory. Repository: `TeacherRegistrationRepository` (`findByUserIdOrderByCreatedAtDesc`).
+- **Implemented in `backend/courses`**:
+  1. **`Category` (`CATEGORY`)** → `CategoryRepository` (`findAllByOrderByIdAsc`).
+  2. **`Course` (`COURSE`)** → `@Lob` `DESCRIPTION` (`CLOB`), `PRICE` (`long`), `Status` enum (`DRAFT`, `PENDING`, `PUBLISHED`, `REJECTED`, `HIDDEN`), scalar `TEACHER_ID`. Repository: `CourseRepository extends JpaRepository<Course, Long>, JpaSpecificationExecutor<Course>` (`findByIdAndTeacherId`, `countByStatusForTeacher` projection).
+  3. **`CourseThumbnail` (`COURSE_THUMBNAIL`)** → Shared PK `COURSE_ID`, `Provider` enum (`CLOUDINARY`, `EXTERNAL`). Repository: `CourseThumbnailRepository` (`findByCourseIdIn`).
+  4. **`CourseCategory` (`COURSE_CATEGORY`)** → `CourseCategoryRepository` (`findByCourseId`, `findByCourseIdIn`, `deleteByCourseId`).
+  5. **`CourseReview` (`COURSE_REVIEW`)** → `ReviewStatus` enum (`PENDING`, `APPROVED`, `REJECTED`), `submitted(...)` factory. Repository: `CourseReviewRepository` (`findTopByCourseIdOrderBySubmittedAtDescIdDesc`, `findByCourseIdInOrderBySubmittedAtDescIdDesc`, `deleteByCourseId`).
+- **Missing schema tables for planned future features**: No `QUESTION_THREAD`/`MESSAGE` (Q&A), `LIVE_SESSION`, `NOTIFICATION`, or `AUDIT_LOG` tables yet (to be added in future `V4__...` migrations when those features are implemented).
 
 ### Frontend-Only Mock Domain Shapes (Not Persisted)
 - `frontend/src/models/course.ts` (`Course`, `CourseSection`, `CourseLesson`, `EnrolledStudent`) and `frontend/src/models/quiz.ts` (`QuizItem`, `QuizSlide`, `QuizSettings`, `QuizLobbyPlayer`, `QuizAnswerRecord`) are used exclusively for mock preview views (`mock-teacher-courses.ts`, `mock-quizzes.ts`).
@@ -70,6 +75,7 @@ Defined as the authoritative migrations in `backend/db-migration/src/main/resour
 - **Migration directory**: `backend/db-migration/src/main/resources/db/migration/`
   - `V1__init_coursehub_schema.sql` — Verified applied on local Oracle `COURSEHUB` schema (24 initial tables + `flyway_schema_history`).
   - `V2__add_auth_refresh_token_and_update_user_account.sql` — Verified applied on local Oracle `COURSEHUB` schema (refines `USER_ACCOUNT` with `PHONE`, `AVATAR_URL`, `ROLE`; drops `IS_ADMIN`/`IS_TEACHER`; creates `AUTH_REFRESH_TOKEN` -> 25 business tables total).
+  - `V3__add_teacher_registration_and_seed_categories.sql` — Verified applied on local Oracle `COURSEHUB` schema (creates `TEACHER_REGISTRATION` with `IX_TEACHER_REG_USER_ID`, seeds 18 K-12 and professional categories into `CATEGORY` -> 26 business tables total).
 - **Safety flags**: `validateMigrationNaming=true`, `baselineOnMigrate=false`, `cleanDisabled=true`.
 - **Execution helpers**:
   - Local CLI: `backend/db-migration/migrate.ps1` (`info`, `migrate`, `validate`, `repair`, `baseline`) or via `backend/dev.ps1` (`migrate`, `migrate-info`, `migrate-validate`, `up -Migrate`), reading `SPRING_DATASOURCE_*` from `backend/.env` or process environment variables.
@@ -81,6 +87,7 @@ Defined as the authoritative migrations in `backend/db-migration/src/main/resour
 ## 4. Database Access Patterns & Startup Implications
 
 - **Active access pattern (`backend/auth`)**: Spring Data `JpaRepository` (`AccountRepository`, `RefreshTokenRepository`) with constructor injection into `AuthService` and `RefreshTokenService`. Duplicate email races rely on Oracle `UX_USER_ACCOUNT_EMAIL` (`saveAndFlush` + `DataIntegrityViolationException`), and concurrent refresh token rotation relies on Oracle row-level locking via atomic JPQL `UPDATE ... WHERE tokenHash = :hash AND revokedAt IS NULL AND expiresAt > :now` inside `@Transactional`.
-- **Active access pattern (`backend/users`, `backend/courses`)**: None implemented yet.
+- **Active access pattern (`backend/users`)**: Spring Data `JpaRepository` (`UserAccountRepository`, `TeacherRegistrationRepository`) using `@Lock(LockModeType.PESSIMISTIC_WRITE)` (`SELECT ... FOR UPDATE`) on `USER_ACCOUNT` inside `@Transactional` to prevent duplicate teacher registration races.
+- **Active access pattern (`backend/courses`)**: Spring Data `JpaRepository` + `JpaSpecificationExecutor<Course>` for dynamic filtering/sorting/pagination, `GROUP BY` interface projection for status summaries, explicit `flush()` between `deleteByCourseId` and re-insert on `COURSE_CATEGORY` (Oracle `UX_COURSE_CATEGORY_PAIR`), and batch `IN (...)` loading for categories/thumbnails/reviews.
 - **Shared Schema Architecture**: `db-migration`, `auth`, `users`, and `courses` all share the same `backend/.env` datasource configuration (`COURSEHUB` Oracle schema). Centralizing Flyway in `backend/db-migration/` avoids multi-service lock contention on `flyway_schema_history`.
 - **Boot Requirement**: Because `spring-boot-starter-data-jpa` is on the classpath of `auth`, `users`, and `courses`, Spring Boot auto-configures a `DataSource` at startup (and in `@SpringBootTest`), so a reachable Oracle datasource in `backend/.env` or environment variables is required to boot these services.
