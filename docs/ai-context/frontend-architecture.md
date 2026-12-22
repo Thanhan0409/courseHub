@@ -47,7 +47,7 @@ frontend/
     ├── stores/                  # Pinia setup stores
     │   ├── auth.ts              # Auth state (+ role/isTeacher), proactive & forced token refresh, Web Locks + cross-tab sync
     │   ├── counter.ts           # Starter example store (used only by HomeView.vue)
-    │   ├── quiz.ts              # Client-side mock quiz library, editor, lobby, and play state
+    │   ├── quiz.ts              # Client-side quiz library (persisted in localStorage, lesson-linked CRUD), editor, lobby, and play state
     │   ├── teacherRegistration.ts # Live teacher registration config & 0 VND role-upgrade store
     │   ├── teacherCourses.ts    # Live server-driven teacher course list, detail, categories, CRUD & lifecycle store
     │   └── teacherChapters.ts   # Client-side chapter/lesson/resource builder store persisted per courseId in localStorage
@@ -61,7 +61,7 @@ frontend/
     ├── composables/
     │   └── useTeacherTheme.ts # Light/dark theme state persisted in localStorage[coursehub.teacher.theme]
     ├── data/
-    │   └── mock-quizzes.ts      # Hardcoded quiz categories & demo quizzes
+    │   └── mock-quizzes.ts      # Hardcoded quiz categories, demo quizzes, and Calculus lesson demo quiz factory
     ├── styles/                  # Shared non-scoped stylesheets for teacher & quiz pages
     │   ├── quiz.css
     │   ├── teacher-courses.css
@@ -99,8 +99,8 @@ frontend/
             ├── TeacherSidebar.vue
             ├── TeacherTopbar.vue (switch-to-student pill, light/dark toggle, avatar dropdown menu)
             ├── chapters/
-            │   ├── CourseChaptersPanel.vue (chapter/lesson CRUD, search, drag-drop, stats, review readiness)
-            │   ├── ChapterAccordionCard.vue (collapsible chapter card with draggable lessons & quick actions)
+            │   ├── CourseChaptersPanel.vue (chapter/lesson CRUD, lesson quiz stats/actions, search, drag-drop, review readiness)
+            │   ├── ChapterAccordionCard.vue (collapsible chapter card with draggable lessons, nested lesson quiz list & quick actions)
             │   ├── ChapterFormDialog.vue (create/rename chapter dialog)
             │   ├── LessonFormDialog.vue (create/edit lesson dialog with objectives, preview toggle & media)
             │   ├── LessonResourceEditor.vue (YouTube/Cloudinary-preview/External video & document attachments)
@@ -181,12 +181,12 @@ Follows a clean unidirectional layering:
 1. **Course List (`TeacherCoursesView.vue`)**: Protected by `requiresAuth: true` and `allowedRoles: ['TEACHER', 'ADMIN']`. Uses `TeacherTopbar.vue` (switch to student view, light/dark mode toggle, avatar dropdown) and `useTeacherCoursesStore` connected to `GET /api/courses/categories` and `GET /api/courses/teacher` (debounced search `q`, status filter, sort, numbered pagination via `CoursePagination.vue`, live `summary` KPIs in `CoursesSummary.vue`). Row action popovers are rendered via `<Teleport to="body">` with fixed viewport positioning to prevent table overflow clipping. Supports creating & editing courses via `CourseFormDialog.vue` (`POST`/`PUT`), deleting drafts (`DELETE`), hiding/unhiding, and checking lesson counts from `useTeacherChaptersStore` against the minimum-2-lessons review readiness rule before submission.
 2. **Course Detail (`TeacherCourseDetailView.vue`)**: Uses `TeacherTopbar.vue` and loads live course detail from `GET /api/courses/teacher/{courseId}` (survives page reload) with full edit, hide, unhide, and draft deletion. Displays 3 tabs (supports `?tab=content|students` deep link):
    - *Tổng quan*: Concise hero banner + full `pre-line` formatted `description`, category tags, and a 4-item publish readiness checklist dynamically reflecting lesson count from `useTeacherChaptersStore`.
-   - *Nội dung khóa học*: Renders `CourseChaptersPanel.vue` backed by `useTeacherChaptersStore` (`localStorage['coursehub.teacher.chapters.v1']`), supporting Chapter CRUD, Lesson CRUD, lesson duplication, drag-and-drop & up/down reordering (within and across chapters), YouTube/Cloudinary-preview/External video attachment, multi-document attachments, search, expand/collapse all, and read-only lock when `statusCode === 'PENDING'`.
+   - *Nội dung khóa học*: Renders `CourseChaptersPanel.vue` backed by `useTeacherChaptersStore` (`localStorage['coursehub.teacher.chapters.v1']`) and `useQuizStore` (`localStorage['coursehub.quizzes.v1']`), supporting Chapter CRUD, Lesson CRUD, lesson duplication, drag-and-drop & up/down reordering (within and across chapters), YouTube/Cloudinary-preview/External video attachment, multi-document attachments, creating lesson-linked quizzes (`QuizEditorView.vue`), displaying attached quizzes nested underneath each lesson (with quick play/edit/delete actions), search (chapters, lessons, quizzes), expand/collapse all, and read-only lock when `statusCode === 'PENDING'`.
    - *Học viên*: Live empty state (0 students) pending `Enrollment Service`.
-3. **Lesson Detail (`TeacherLessonDetailView.vue`)**: Uses `TeacherTopbar.vue` and shared Light/Dark `--ts-*` theme tokens. Loads course metadata from `useTeacherCoursesStore` and chapter/lesson/resource data from `useTeacherChaptersStore`, renders real YouTube embeds / HTML5 `<video>` previews, `pre-line` descriptions, learning objectives, downloadable/external documents, chapter-lesson outline navigation with prev/next controls, and in-place editing/creation via `LessonFormDialog.vue`.
+3. **Lesson Detail (`TeacherLessonDetailView.vue`)**: Uses `TeacherTopbar.vue` and shared Light/Dark `--ts-*` theme tokens. Loads course metadata from `useTeacherCoursesStore`, chapter/lesson/resource data from `useTeacherChaptersStore`, and lesson-linked quizzes from `useQuizStore`; renders real YouTube embeds / custom `LessonVideoPlayer.vue` (quality & playback speed menus), `pre-line` descriptions, learning objectives, attached lesson quizzes (create/preview/edit/delete), downloadable/external documents, chapter-lesson outline navigation (with quiz count badges and prev/next controls), and in-place editing/creation via `LessonFormDialog.vue`.
 4. **Sidebar (`TeacherSidebar.vue`)**: Displays live `auth.account` name, initials, role, and logout action, plus navigation to `/teacher/courses` and `/quiz`.
 
-### Flow D: Quiz Studio & Player Preview (`/quiz/**` — Mock Only)
-1. **Quiz Hub (`QuizHubView.vue`)**: Reads `useQuizStore` (`src/stores/quiz.ts`) seeded from `src/data/mock-quizzes.ts`. Supports category filtering, search, joining a lobby by PIN, and browsing recent/AI quiz carousels.
-2. **Quiz Editor & AI Generator (`QuizEditorView.vue`, `QuizAiGeneratorView.vue`)**: Client-side editor supporting 8 slide types (`buttons`, `checkboxes`, `reorder`, `range`, `location`, `pinpoint`, `type-answer`, `info`), quiz settings (`QuizSettingsModal.vue`), slide picker (`QuizSlideTypePicker.vue`), and mock PDF/AI generation (`QuizPdfUploadModal.vue`).
-3. **Quiz Detail, Lobby & Live Play (`QuizDetailView.vue`, `QuizLobbyView.vue`, `QuizPlayView.vue`)**: Preview detail page, mock multiplayer lobby, and interactive gameplay/scoring loop. **All state is local Pinia mock data and no backend APIs are called.**
+### Flow D: Quiz Studio & Player Preview (`/quiz/**` — Client-Side Local Persistence)
+1. **Quiz Hub (`QuizHubView.vue`)**: Reads `useQuizStore` (`src/stores/quiz.ts`, persisted in `localStorage['coursehub.quizzes.v1']` and seeded from `src/data/mock-quizzes.ts`). Supports category filtering, search, joining a lobby by PIN, and browsing recent/AI quiz carousels.
+2. **Quiz Editor & AI Generator (`QuizEditorView.vue`, `QuizAiGeneratorView.vue`)**: Client-side editor supporting 8 slide types (`buttons`, `checkboxes`, `reorder`, `range`, `location`, `pinpoint`, `type-answer`, `info`), quiz settings (`QuizSettingsModal.vue`), slide picker (`QuizSlideTypePicker.vue`), and mock PDF/AI generation (`QuizPdfUploadModal.vue`). When opened for a lesson-linked quiz (`courseId` / `lessonId` + `returnTo` query), displays the linked lesson badge and returns directly to `TeacherCourseDetailView` (`?tab=content`) or `TeacherLessonDetailView` on completion.
+3. **Quiz Detail, Lobby & Live Play (`QuizDetailView.vue`, `QuizLobbyView.vue`, `QuizPlayView.vue`)**: Preview detail page (with contextual back link when opened from a course/lesson), mock multiplayer lobby, and interactive gameplay/scoring loop. **All state is persisted locally in `localStorage` and no quiz backend APIs are called yet.**

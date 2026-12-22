@@ -30,6 +30,62 @@ const copiedNotice = ref(false)
 
 const quiz = computed(() => quizStore.getQuizById(String(route.params.quizId ?? '')) ?? null)
 
+const linkedCourseId = computed<number | null>(() => {
+  const fromQuery = Number(route.query.courseId)
+  if (Number.isFinite(fromQuery) && fromQuery > 0) return fromQuery
+  const fromQuiz = quiz.value?.courseId
+  return typeof fromQuiz === 'number' && Number.isFinite(fromQuiz) && fromQuiz > 0 ? fromQuiz : null
+})
+
+const linkedLessonId = computed<number | null>(() => {
+  const fromQuery = Number(route.query.lessonId)
+  if (Number.isFinite(fromQuery) && fromQuery > 0) return fromQuery
+  const fromQuiz = quiz.value?.lessonId
+  return typeof fromQuiz === 'number' && Number.isFinite(fromQuiz) && fromQuiz > 0 ? fromQuiz : null
+})
+
+const backTarget = computed(() => {
+  if (route.query.returnTo === 'lesson' && linkedCourseId.value && linkedLessonId.value) {
+    return {
+      to: {
+        name: 'teacher-lesson-detail',
+        params: { courseId: linkedCourseId.value, lessonId: linkedLessonId.value },
+      },
+      label: 'Quay lại bài học',
+    }
+  }
+  if (linkedCourseId.value) {
+    return {
+      to: {
+        name: 'teacher-course-detail',
+        params: { courseId: linkedCourseId.value },
+        query: { tab: 'content' },
+      },
+      label: 'Quay lại khóa học',
+    }
+  }
+  return {
+    to: '/quiz',
+    label: 'Tất cả Quiz',
+  }
+})
+
+const editorRouteLocation = computed(() => {
+  if (!quiz.value) return '/quiz'
+  if (linkedCourseId.value && linkedLessonId.value) {
+    return {
+      name: 'quiz-editor',
+      params: { quizId: quiz.value.id },
+      query: {
+        returnTo: route.query.returnTo === 'lesson' ? 'lesson' : 'course',
+        courseId: String(linkedCourseId.value),
+        lessonId: String(linkedLessonId.value),
+      },
+    }
+  }
+  return { name: 'quiz-editor', params: { quizId: quiz.value.id } }
+})
+
 const estimatedMinutes = computed(() => {
   if (!quiz.value) return 0
   const totalSec = quiz.value.slides.reduce((sum, s) => sum + s.timeLimitSeconds + 8, 0)
@@ -61,13 +117,13 @@ async function copySharePin() {
       <div class="detail-topbar-inner">
         <div class="topbar-left">
           <QuizBrandLogo compact />
-          <RouterLink to="/quiz" class="back-pill">
+          <RouterLink :to="backTarget.to" class="back-pill">
             <ArrowLeft :size="15" />
-            <span>Tất cả Quiz</span>
+            <span>{{ backTarget.label }}</span>
           </RouterLink>
         </div>
 
-        <RouterLink v-if="quiz" :to="`/quiz/editor/${quiz.id}`" class="edit-top-link">
+        <RouterLink v-if="quiz" :to="editorRouteLocation" class="edit-top-link">
           <Pencil :size="14" />
           <span>Mở trong Trình soạn</span>
         </RouterLink>

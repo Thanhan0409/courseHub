@@ -236,6 +236,139 @@ export const MOCK_LOBBY_BOTS: QuizLobbyPlayer[] = [
   },
 ]
 
+export interface DemoLessonQuizTarget {
+  courseId: number
+  lessonId: number
+  courseTitle?: string
+  lessonName?: string
+}
+
+export const CALCULUS_VARIATION_DEMO_QUIZ_ID = 'quiz-khao-sat-bien-thien'
+
+export function createCalculusVariationDemoQuiz(target?: DemoLessonQuizTarget): QuizItem {
+  const today = new Date().toISOString().slice(0, 10)
+  const lessonLabel = target?.lessonName?.trim() || 'Bài 1 – Khảo sát sự biến thiên của hàm số'
+
+  return {
+    id: CALCULUS_VARIATION_DEMO_QUIZ_ID,
+    pin: '202 612',
+    courseId: target?.courseId ?? null,
+    lessonId: target?.lessonId ?? null,
+    courseTitle: target?.courseTitle?.trim() || 'Giải tích 12 & Luyện thi THPT Quốc gia toàn diện',
+    lessonName: lessonLabel,
+    authorName: 'Lê An',
+    authorHandle: '@lean_teacher',
+    authorRole: 'teacher',
+    rating: 5.0,
+    ratingCount: 1,
+    playCount: 0,
+    createdAt: today,
+    updatedAt: today,
+    tags: ['Giải tích 12', 'Đạo hàm', 'Sự biến thiên', 'THPT Quốc gia'],
+    isAiGenerated: false,
+    settings: {
+      title: 'Quiz: Khảo sát sự biến thiên của hàm số',
+      description:
+        'Bộ 6 câu hỏi trắc nghiệm & tương tác giúp ôn tập tính đơn điệu, bảng biến thiên và cực trị của hàm số theo chuẩn đề thi THPT Quốc gia.',
+      category: 'science-nature',
+      coverImage: makeCoverSvg('#1e1b4b', '#3730a3', '📈', 'GIẢI TÍCH 12', '#818CF8'),
+      language: 'vi',
+      visibility: 'unlisted',
+      shuffleAnswers: true,
+      showLeaderboard: true,
+      backgroundMusic: true,
+    },
+    slides: [
+      {
+        ...createEmptySlide('buttons', 'math1'),
+        id: 'math-ksbt-s1',
+        question: 'Cho hàm số y = x³ - 3x² + 2. Hàm số nghịch biến trên khoảng nào dưới đây?',
+        mediaUrl: makeCoverSvg('#1e1b4b', '#312e81', '📉', 'TÍNH ĐƠN ĐIỆU', '#A5B4FC'),
+        mediaAlt: 'Xét khoảng nghịch biến hàm bậc 3',
+        correctAnswer: '(0; 2)',
+        falseAnswers: ['(-∞; 0)', '(2; +∞)', '(-2; 0)'],
+        funFact:
+          "Ta có y' = 3x² - 6x = 3x(x - 2). Giải bất phương trình y' < 0 thu được 0 < x < 2, suy ra hàm số nghịch biến trên khoảng (0; 2).",
+        timeLimitSeconds: 30,
+      },
+      {
+        ...createEmptySlide('buttons', 'math2'),
+        id: 'math-ksbt-s2',
+        question: 'Hàm số y = (2x - 1) / (x + 1) có tính đơn điệu như thế nào?',
+        mediaUrl: makeCoverSvg('#134e4a', '#0f766e', '➗', 'HÀM PHÂN THỨC', '#5EEAD4'),
+        mediaAlt: 'Hàm phân thức bậc nhất trên bậc nhất',
+        correctAnswer: 'Đồng biến trên (-∞; -1) và (-1; +∞)',
+        falseAnswers: [
+          'Đồng biến trên ℝ \\ {-1}',
+          'Nghịch biến trên (-∞; -1) và (-1; +∞)',
+          'Đồng biến trên (-∞; 1) và (1; +∞)',
+        ],
+        funFact:
+          "y' = 3 / (x + 1)² > 0 với mọi x ≠ -1. Lưu ý quan trọng khi thi THPT: KHÔNG dùng ký hiệu hợp (∪) hay ℝ \\ {-1} khi kết luận khoảng đơn điệu!",
+        timeLimitSeconds: 30,
+      },
+      {
+        ...createEmptySlide('checkboxes', 'math3'),
+        id: 'math-ksbt-s3',
+        question: 'Cho hàm số y = x⁴ - 2x² + 3. Chọn TẤT CẢ các khẳng định đúng về sự biến thiên của hàm số:',
+        mediaUrl: makeCoverSvg('#3b0764', '#6b21a8', '〰️', 'HÀM TRÙNG PHƯƠNG', '#E879F9'),
+        mediaAlt: 'Hàm trùng phương bậc 4',
+        checkboxOptions: [
+          { id: 'math-cb-1', text: 'Hàm số đồng biến trên khoảng (-1; 0)', isCorrect: true },
+          { id: 'math-cb-2', text: 'Hàm số đồng biến trên khoảng (1; +∞)', isCorrect: true },
+          { id: 'math-cb-3', text: 'Hàm số có 3 điểm cực trị', isCorrect: true },
+          { id: 'math-cb-4', text: 'Hàm số nghịch biến trên khoảng (1; +∞)', isCorrect: false },
+        ],
+        funFact:
+          "y' = 4x³ - 4x = 4x(x - 1)(x + 1) đổi dấu qua 3 nghiệm x = -1, 0, 1 nên hàm số có 3 cực trị và đồng biến trên (-1; 0) cũng như (1; +∞).",
+        timeLimitSeconds: 45,
+      },
+      {
+        ...createEmptySlide('reorder', 'math4'),
+        id: 'math-ksbt-s4',
+        question: 'Sắp xếp đúng thứ tự 4 bước chuẩn khi khảo sát sự biến thiên của hàm số y = f(x):',
+        mediaUrl: makeCoverSvg('#172554', '#1d4ed8', '🧭', 'QUY TRÌNH 4 BƯỚC', '#93C5FD'),
+        mediaAlt: 'Quy trình khảo sát sự biến thiên',
+        reorderItems: [
+          'Tìm tập xác định D của hàm số',
+          "Tính đạo hàm y' và tìm điểm làm y' = 0 hoặc không xác định",
+          "Lập bảng biến thiên (xét dấu y' và chiều biến thiên)",
+          'Kết luận khoảng đồng biến, nghịch biến và cực trị',
+        ],
+        funFact:
+          'Luôn tìm tập xác định D ở bước đầu tiên để không bị bỏ sót các điểm gián đoạn hoặc tiệm cận khi lập bảng biến thiên.',
+        timeLimitSeconds: 45,
+      },
+      {
+        ...createEmptySlide('range', 'math5'),
+        id: 'math-ksbt-s5',
+        question: 'Tìm giá trị cực đại y_CĐ của hàm số y = -x³ + 3x + 4 (chọn trên thang 0 – 12):',
+        mediaUrl: makeCoverSvg('#4c1d95', '#5b21b6', '⛰️', 'GIÁ TRỊ CỰC ĐẠI', '#C4B5FD'),
+        mediaAlt: 'Tìm giá trị cực đại của hàm bậc 3',
+        rangeCorrectValue: 6,
+        rangeMin: 0,
+        rangeMax: 12,
+        rangeUnit: '',
+        rangeRequireExact: true,
+        funFact:
+          "y' = -3x² + 3 = 0 ⇔ x = ±1. Đạo hàm đổi dấu từ dương sang âm khi qua x = 1, nên hàm số đạt cực đại tại x = 1 với y_CĐ = y(1) = -1 + 3 + 4 = 6.",
+        timeLimitSeconds: 45,
+      },
+      {
+        ...createEmptySlide('type-answer', 'math6'),
+        id: 'math-ksbt-s6',
+        question: 'Hàm số y = x³ - 3x² + 5 đạt cực tiểu tại x bằng bao nhiêu? (Nhập số nguyên)',
+        mediaUrl: makeCoverSvg('#064e3b', '#047857', '🎯', 'ĐIỂM CỰC TIỂU', '#6EE7B7'),
+        mediaAlt: 'Tìm điểm cực tiểu của hàm số',
+        acceptedAnswers: ['2', 'x = 2', 'x=2'],
+        funFact:
+          "Ta có y' = 3x² - 6x = 3x(x - 2). Đạo hàm đổi dấu từ âm sang dương qua x = 2 nên hàm số đạt cực tiểu tại x = 2 (với y_CT = 1).",
+        timeLimitSeconds: 30,
+      },
+    ],
+  }
+}
+
 export const MOCK_QUIZZES: QuizItem[] = [
   {
     id: 'quiz-vue-ts',

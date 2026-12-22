@@ -1,9 +1,11 @@
 import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
 import {
+  CALCULUS_VARIATION_DEMO_QUIZ_ID,
   MOCK_LOBBY_BOTS,
   MOCK_QUIZZES,
   PRESET_MEDIA_GALLERY,
+  createCalculusVariationDemoQuiz,
   createEmptySlide,
   isSlideValid,
 } from '../data/mock-quizzes'
@@ -17,8 +19,103 @@ import type {
   QuizSlideType,
 } from '../models/quiz'
 
+const STORAGE_KEY = 'coursehub.quizzes.v1'
+const CHAPTERS_STORAGE_KEY = 'coursehub.teacher.chapters.v1'
+const DEMO_SEED_FLAG_KEY = 'coursehub.demo.quiz.khao-sat-bien-thien.seeded.v1'
+
+export interface CreateLessonQuizOptions {
+  courseId: number
+  lessonId: number
+  courseTitle?: string
+  lessonName?: string
+  authorName?: string
+  title?: string
+}
+
 function cloneDeep<T>(value: T): T {
   return JSON.parse(JSON.stringify(value)) as T
+}
+
+interface StoredChapterSummary {
+  courseId?: number
+  lessons?: Array<{ id?: number; lessonName?: string }>
+}
+
+function findMatchingLessonInChaptersStorage(): {
+  courseId: number
+  lessonId: number
+  lessonName: string
+} | null {
+  if (typeof window === 'undefined') return null
+  try {
+    const raw = window.localStorage.getItem(CHAPTERS_STORAGE_KEY)
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as { chaptersByCourse?: Record<string, StoredChapterSummary[]> }
+    const byCourse = parsed?.chaptersByCourse
+    if (!byCourse || typeof byCourse !== 'object') return null
+
+    for (const [courseKey, chapters] of Object.entries(byCourse)) {
+      const parsedCourseId = Number(courseKey)
+      if (!Number.isFinite(parsedCourseId) || !Array.isArray(chapters)) continue
+      for (const chapter of chapters) {
+        if (!Array.isArray(chapter?.lessons)) continue
+        for (const lesson of chapter.lessons) {
+          const name = typeof lesson?.lessonName === 'string' ? lesson.lessonName : ''
+          if (
+            typeof lesson?.id === 'number' &&
+            name.toLocaleLowerCase('vi').includes('khảo sát sự biến thiên')
+          ) {
+            return {
+              courseId: typeof chapter.courseId === 'number' ? chapter.courseId : parsedCourseId,
+              lessonId: lesson.id,
+              lessonName: name,
+            }
+          }
+        }
+      }
+    }
+  } catch {
+    return null
+  }
+  return null
+}
+
+function loadInitialQuizzes(): QuizItem[] {
+  if (typeof window === 'undefined') return cloneDeep(MOCK_QUIZZES)
+  let list: QuizItem[]
+  try {
+    const raw = window.localStorage.getItem(STORAGE_KEY)
+    if (!raw) {
+      list = cloneDeep(MOCK_QUIZZES)
+    } else {
+      const parsed = JSON.parse(raw) as unknown
+      list = Array.isArray(parsed) && parsed.length > 0 ? (parsed as QuizItem[]) : cloneDeep(MOCK_QUIZZES)
+    }
+  } catch {
+    list = cloneDeep(MOCK_QUIZZES)
+  }
+
+  // One-time demo attachment for "Bài 1 - Khảo sát sự biến thiên của hàm số" when present in localStorage.
+  try {
+    const alreadySeeded = window.localStorage.getItem(DEMO_SEED_FLAG_KEY) === '1'
+    const existingDemo = list.find((item) => item.id === CALCULUS_VARIATION_DEMO_QUIZ_ID)
+    const matchedLesson = findMatchingLessonInChaptersStorage()
+
+    if (!alreadySeeded && !existingDemo && matchedLesson) {
+      const demoQuiz = createCalculusVariationDemoQuiz({
+        courseId: matchedLesson.courseId,
+        lessonId: matchedLesson.lessonId,
+        lessonName: matchedLesson.lessonName,
+      })
+      list = [demoQuiz, ...list]
+      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(list))
+      window.localStorage.setItem(DEMO_SEED_FLAG_KEY, '1')
+    }
+  } catch {
+    // Ignore storage errors in preview mode.
+  }
+
+  return list
 }
 
 function generatePin(): string {
@@ -28,7 +125,7 @@ function generatePin(): string {
 }
 
 export const useQuizStore = defineStore('quiz', () => {
-  const quizzes = ref<QuizItem[]>(cloneDeep(MOCK_QUIZZES))
+  const quizzes = ref<QuizItem[]>(loadInitialQuizzes())
   const selectedCategory = ref<QuizCategoryId>('all')
   const searchQuery = ref('')
   const activeRole = ref<'teacher' | 'student'>('teacher')
@@ -82,8 +179,126 @@ export const useQuizStore = defineStore('quiz', () => {
     return quizzes.value.find((q) => q.pin.replace(/\s+/g, '') === normalized)
   }
 
+  function persistQuizzes() {
+    if (typeof window === 'undefined') return
+    try {
+      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(quizzes.value))
+    } catch {
+      // Ignore storage quota errors in local preview mode.
+    }
+  }
+
   function touchSaved() {
     lastSavedAt.value = Date.now()
+    persistQuizzes()
+  }
+
+  function getQuizzesByLesson(courseId: number, lessonId: number): QuizItem[] {
+    if (!Number.isFinite(courseId) || !Number.isFinite(lessonId)) return []
+    return quizzes.value.filter(
+      (quiz) => quiz.courseId === courseId && quiz.lessonId === lessonId,
+    )
+  }
+
+  function getQuizCountByCourse(courseId: number): number {
+    if (!Number.isFinite(courseId)) return 0
+    return quizzes.value.filter((quiz) => quiz.courseId === courseId).length
+  }
+
+  function createLessonQuiz(options: CreateLessonQuizOptions): QuizItem {
+    const today = new Date().toISOString().slice(0, 10)
+    const id = `quiz-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
+    const existingCount = getQuizzesByLesson(options.courseId, options.lessonId).length
+    const baseLessonName = options.lessonName?.trim() || `Bài học #${options.lessonId}`
+    const defaultTitle =
+      options.title?.trim() ||
+      (existingCount === 0
+        ? `Quiz: ${baseLessonName}`
+        : `Quiz #${existingCount + 1}: ${baseLessonName}`)
+    const authorName = options.authorName?.trim() || 'Giảng viên CourseHub'
+    const normalizedHandle = authorName
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/[^a-z0-9]+/g, '')
+
+    const newQuiz: QuizItem = {
+      id,
+      pin: generatePin(),
+      courseId: options.courseId,
+      lessonId: options.lessonId,
+      courseTitle: options.courseTitle?.trim() || undefined,
+      lessonName: baseLessonName,
+      authorName,
+      authorHandle: `@${normalizedHandle || 'teacher'}`,
+      authorRole: 'teacher',
+      rating: 5.0,
+      ratingCount: 1,
+      playCount: 0,
+      createdAt: today,
+      updatedAt: today,
+      tags: ['Bài học', 'CourseHub'],
+      isAiGenerated: false,
+      settings: {
+        title: defaultTitle.slice(0, 200),
+        description: `Bài kiểm tra ôn tập kiến thức cho bài học “${baseLessonName}”.`,
+        category: 'trivia',
+        coverImage: PRESET_MEDIA_GALLERY[0]?.url ?? '',
+        language: 'vi',
+        visibility: 'unlisted',
+        shuffleAnswers: true,
+        showLeaderboard: true,
+        backgroundMusic: false,
+      },
+      slides: [],
+    }
+
+    quizzes.value.unshift(newQuiz)
+    touchSaved()
+    return newQuiz
+  }
+
+  function deleteQuiz(quizId: string): boolean {
+    const next = quizzes.value.filter((quiz) => quiz.id !== quizId)
+    if (next.length === quizzes.value.length) return false
+    quizzes.value = next
+    touchSaved()
+    return true
+  }
+
+  function deleteQuizzesByLesson(courseId: number, lessonId: number) {
+    const next = quizzes.value.filter(
+      (quiz) => !(quiz.courseId === courseId && quiz.lessonId === lessonId),
+    )
+    if (next.length !== quizzes.value.length) {
+      quizzes.value = next
+      touchSaved()
+    }
+  }
+
+  function deleteQuizzesByLessons(courseId: number, lessonIds: number[]) {
+    if (!lessonIds.length) return
+    const idSet = new Set(lessonIds)
+    const next = quizzes.value.filter(
+      (quiz) => !(quiz.courseId === courseId && quiz.lessonId != null && idSet.has(quiz.lessonId)),
+    )
+    if (next.length !== quizzes.value.length) {
+      quizzes.value = next
+      touchSaved()
+    }
+  }
+
+  function syncLessonQuizMetadata(courseId: number, lessonId: number, lessonName: string) {
+    let changed = false
+    for (const quiz of quizzes.value) {
+      if (quiz.courseId === courseId && quiz.lessonId === lessonId && quiz.lessonName !== lessonName) {
+        quiz.lessonName = lessonName
+        changed = true
+      }
+    }
+    if (changed) {
+      persistQuizzes()
+    }
   }
 
   function createDraftQuiz(title = 'Bài Quiz mới chưa đặt tên'): QuizItem {
@@ -371,9 +586,16 @@ export const useQuizStore = defineStore('quiz', () => {
     aiGeneratedQuizzes,
     popularQuizzes,
     getQuizById,
+    getQuizzesByLesson,
+    getQuizCountByCourse,
     findQuizByPin,
     createDraftQuiz,
+    createLessonQuiz,
     updateQuizSettings,
+    deleteQuiz,
+    deleteQuizzesByLesson,
+    deleteQuizzesByLessons,
+    syncLessonQuizMetadata,
     addSlide,
     updateSlide,
     duplicateSlide,

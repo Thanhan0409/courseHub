@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import { RouterLink } from 'vue-router'
 import {
   ArrowDown,
@@ -10,8 +10,11 @@ import {
   Eye,
   FileText,
   GripVertical,
+  HelpCircle,
+  ListChecks,
   Paperclip,
   Pencil,
+  Play,
   PlayCircle,
   Plus,
   Sparkles,
@@ -19,6 +22,7 @@ import {
   Video,
 } from 'lucide-vue-next'
 import type { Chapter, Lesson } from '../../../models/chapter'
+import type { QuizItem } from '../../../models/quiz'
 import { getDocumentResources, getPrimaryVideoResource, providerLabel } from '../../../utils/lessonMedia'
 
 const props = withDefaults(
@@ -32,12 +36,14 @@ const props = withDefaults(
     searchActive?: boolean
     isChapterDropTarget?: boolean
     lessonDropTargetId?: number | null
+    lessonQuizzesMap?: Record<number, QuizItem[]>
   }>(),
   {
     readonly: false,
     searchActive: false,
     isChapterDropTarget: false,
     lessonDropTargetId: null,
+    lessonQuizzesMap: () => ({}),
   },
 )
 
@@ -51,6 +57,10 @@ const emit = defineEmits<{
   duplicateLesson: [chapterId: number, lesson: Lesson]
   deleteLesson: [chapterId: number, lesson: Lesson]
   moveLesson: [chapterId: number, lessonId: number, direction: 'up' | 'down']
+  createQuiz: [lesson: Lesson]
+  editQuiz: [quiz: QuizItem, lesson: Lesson]
+  previewQuiz: [quiz: QuizItem, lesson: Lesson]
+  deleteQuiz: [quiz: QuizItem]
   chapterDragStart: [chapterIndex: number, event: DragEvent]
   chapterDragOver: [chapterIndex: number, event: DragEvent]
   chapterDrop: [chapterIndex: number, event: DragEvent]
@@ -59,6 +69,8 @@ const emit = defineEmits<{
   lessonDrop: [chapterId: number, targetIndex: number, event: DragEvent]
   dragEnd: []
 }>()
+
+const collapsedQuizLessonIds = ref<Set<number>>(new Set())
 
 const chapterNumber = computed(() => String(props.chapterIndex + 1).padStart(2, '0'))
 const canDrag = computed(() => !props.readonly && !props.searchActive)
@@ -69,6 +81,25 @@ function lessonHasVideo(lesson: Lesson) {
 
 function lessonDocCount(lesson: Lesson) {
   return getDocumentResources(lesson.resources).length
+}
+
+function getLessonQuizzes(lessonId: number): QuizItem[] {
+  return props.lessonQuizzesMap[lessonId] ?? []
+}
+
+function isLessonQuizExpanded(lessonId: number): boolean {
+  if (props.searchActive) return true
+  return !collapsedQuizLessonIds.value.has(lessonId)
+}
+
+function toggleLessonQuizzes(lessonId: number) {
+  const next = new Set(collapsedQuizLessonIds.value)
+  if (next.has(lessonId)) {
+    next.delete(lessonId)
+  } else {
+    next.add(lessonId)
+  }
+  collapsedQuizLessonIds.value = next
 }
 </script>
 
@@ -160,7 +191,7 @@ function lessonDocCount(lesson: Lesson) {
         <div
           v-for="(lesson, lessonIndex) in chapter.lessons"
           :key="lesson.id"
-          class="ch-lesson-row"
+          class="ch-lesson-block"
           :class="{ 'is-lesson-drop': lessonDropTargetId === lesson.id }"
           :draggable="canDrag"
           @dragstart.stop="emit('lessonDragStart', chapter.id, lesson.id, $event)"
@@ -168,109 +199,210 @@ function lessonDocCount(lesson: Lesson) {
           @drop.prevent.stop="emit('lessonDrop', chapter.id, lessonIndex, $event)"
           @dragend="emit('dragEnd')"
         >
-          <div class="ch-lesson-main">
-            <span
-              v-if="canDrag"
-              class="ch-drag-handle subtle"
-              title="Kéo để sắp xếp hoặc chuyển chương"
-              aria-hidden="true"
-            >
-              <GripVertical :size="15" />
-            </span>
+          <div class="ch-lesson-row" :class="{ 'has-quizzes': getLessonQuizzes(lesson.id).length > 0 }">
+            <div class="ch-lesson-main">
+              <span
+                v-if="canDrag"
+                class="ch-drag-handle subtle"
+                title="Kéo để sắp xếp hoặc chuyển chương"
+                aria-hidden="true"
+              >
+                <GripVertical :size="15" />
+              </span>
 
-            <span class="ch-lesson-order">{{ String(lessonIndex + 1).padStart(2, '0') }}</span>
+              <span class="ch-lesson-order">{{ String(lessonIndex + 1).padStart(2, '0') }}</span>
 
-            <span class="ch-lesson-type-icon" :class="lesson.primaryType.toLowerCase()">
-              <component :is="lesson.primaryType === 'VIDEO' ? Video : FileText" :size="15" />
-            </span>
+              <span class="ch-lesson-type-icon" :class="lesson.primaryType.toLowerCase()">
+                <component :is="lesson.primaryType === 'VIDEO' ? Video : FileText" :size="15" />
+              </span>
 
-            <div class="ch-lesson-copy">
+              <div class="ch-lesson-copy">
+                <RouterLink
+                  :to="{ name: 'teacher-lesson-detail', params: { courseId, lessonId: lesson.id } }"
+                  class="ch-lesson-title-link"
+                >
+                  {{ lesson.lessonName }}
+                </RouterLink>
+
+                <div class="ch-lesson-meta-tags">
+                  <span v-if="lesson.isPreview" class="ch-meta-chip preview">
+                    <Sparkles :size="11" /> Học thử
+                  </span>
+                  <span v-if="lessonHasVideo(lesson)" class="ch-meta-chip video">
+                    <PlayCircle :size="11" /> {{ providerLabel(lessonHasVideo(lesson)!.provider) }}
+                  </span>
+                  <span v-else-if="lesson.primaryType === 'VIDEO'" class="ch-meta-chip muted">
+                    Chưa gắn video
+                  </span>
+                  <span v-if="lessonDocCount(lesson) > 0" class="ch-meta-chip doc">
+                    <Paperclip :size="11" /> {{ lessonDocCount(lesson) }} tài liệu
+                  </span>
+                  <button
+                    v-if="getLessonQuizzes(lesson.id).length > 0"
+                    type="button"
+                    class="ch-meta-chip quiz ch-meta-chip-btn"
+                    :aria-expanded="isLessonQuizExpanded(lesson.id)"
+                    title="Ẩn/hiện danh sách Quiz của bài học"
+                    @click.stop="toggleLessonQuizzes(lesson.id)"
+                  >
+                    <ListChecks :size="11" />
+                    {{ getLessonQuizzes(lesson.id).length }} Quiz
+                    <ChevronDown
+                      :size="11"
+                      class="ch-quiz-chip-chevron"
+                      :class="{ rotated: isLessonQuizExpanded(lesson.id) }"
+                    />
+                  </button>
+                  <span v-if="lesson.durationText" class="ch-meta-chip time">
+                    <Clock3 :size="11" /> {{ lesson.durationText }}
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            <div class="ch-lesson-actions">
+              <button
+                v-if="!readonly"
+                type="button"
+                class="ch-quiz-create-btn"
+                title="Tạo Quiz cho bài học này"
+                @click.stop="emit('createQuiz', lesson)"
+              >
+                <HelpCircle :size="13" />
+                <span>Tạo quiz</span>
+              </button>
+
               <RouterLink
                 :to="{ name: 'teacher-lesson-detail', params: { courseId, lessonId: lesson.id } }"
-                class="ch-lesson-title-link"
+                class="ch-icon-btn"
+                title="Xem chi tiết bài học"
+                aria-label="Xem chi tiết bài học"
               >
-                {{ lesson.lessonName }}
+                <Eye :size="15" />
               </RouterLink>
 
-              <div class="ch-lesson-meta-tags">
-                <span v-if="lesson.isPreview" class="ch-meta-chip preview">
-                  <Sparkles :size="11" /> Học thử
-                </span>
-                <span v-if="lessonHasVideo(lesson)" class="ch-meta-chip video">
-                  <PlayCircle :size="11" /> {{ providerLabel(lessonHasVideo(lesson)!.provider) }}
-                </span>
-                <span v-else-if="lesson.primaryType === 'VIDEO'" class="ch-meta-chip muted">
-                  Chưa gắn video
-                </span>
-                <span v-if="lessonDocCount(lesson) > 0" class="ch-meta-chip doc">
-                  <Paperclip :size="11" /> {{ lessonDocCount(lesson) }} tài liệu
-                </span>
-                <span v-if="lesson.durationText" class="ch-meta-chip time">
-                  <Clock3 :size="11" /> {{ lesson.durationText }}
-                </span>
-              </div>
+              <template v-if="!readonly">
+                <button
+                  type="button"
+                  class="ch-icon-btn"
+                  title="Chỉnh sửa bài học"
+                  aria-label="Chỉnh sửa bài học"
+                  @click="emit('editLesson', lesson)"
+                >
+                  <Pencil :size="15" />
+                </button>
+                <button
+                  type="button"
+                  class="ch-icon-btn"
+                  title="Nhân bản bài học"
+                  aria-label="Nhân bản bài học"
+                  @click="emit('duplicateLesson', chapter.id, lesson)"
+                >
+                  <Copy :size="14" />
+                </button>
+                <button
+                  type="button"
+                  class="ch-icon-btn"
+                  title="Đưa bài học lên"
+                  aria-label="Đưa bài học lên"
+                  :disabled="lessonIndex === 0 || searchActive"
+                  @click="emit('moveLesson', chapter.id, lesson.id, 'up')"
+                >
+                  <ArrowUp :size="14" />
+                </button>
+                <button
+                  type="button"
+                  class="ch-icon-btn"
+                  title="Đưa bài học xuống"
+                  aria-label="Đưa bài học xuống"
+                  :disabled="lessonIndex === chapter.lessons.length - 1 || searchActive"
+                  @click="emit('moveLesson', chapter.id, lesson.id, 'down')"
+                >
+                  <ArrowDown :size="14" />
+                </button>
+                <button
+                  type="button"
+                  class="ch-icon-btn danger"
+                  title="Xóa bài học"
+                  aria-label="Xóa bài học"
+                  @click="emit('deleteLesson', chapter.id, lesson)"
+                >
+                  <Trash2 :size="15" />
+                </button>
+              </template>
             </div>
           </div>
 
-          <div class="ch-lesson-actions">
-            <RouterLink
-              :to="{ name: 'teacher-lesson-detail', params: { courseId, lessonId: lesson.id } }"
-              class="ch-icon-btn"
-              title="Xem chi tiết bài học"
-              aria-label="Xem chi tiết bài học"
+          <!-- Nested Quiz list dropdown underneath the lesson -->
+          <div
+            v-if="getLessonQuizzes(lesson.id).length > 0 && isLessonQuizExpanded(lesson.id)"
+            class="ch-lesson-quiz-branch"
+          >
+            <div
+              v-for="quiz in getLessonQuizzes(lesson.id)"
+              :key="quiz.id"
+              class="ch-quiz-subrow"
             >
-              <Eye :size="15" />
-            </RouterLink>
+              <div class="ch-quiz-subrow-main">
+                <span class="ch-quiz-sub-icon" aria-hidden="true">
+                  <ListChecks :size="14" />
+                </span>
 
-            <template v-if="!readonly">
-              <button
-                type="button"
-                class="ch-icon-btn"
-                title="Chỉnh sửa bài học"
-                aria-label="Chỉnh sửa bài học"
-                @click="emit('editLesson', lesson)"
-              >
-                <Pencil :size="15" />
-              </button>
-              <button
-                type="button"
-                class="ch-icon-btn"
-                title="Nhân bản bài học"
-                aria-label="Nhân bản bài học"
-                @click="emit('duplicateLesson', chapter.id, lesson)"
-              >
-                <Copy :size="14" />
-              </button>
-              <button
-                type="button"
-                class="ch-icon-btn"
-                title="Đưa bài học lên"
-                aria-label="Đưa bài học lên"
-                :disabled="lessonIndex === 0 || searchActive"
-                @click="emit('moveLesson', chapter.id, lesson.id, 'up')"
-              >
-                <ArrowUp :size="14" />
-              </button>
-              <button
-                type="button"
-                class="ch-icon-btn"
-                title="Đưa bài học xuống"
-                aria-label="Đưa bài học xuống"
-                :disabled="lessonIndex === chapter.lessons.length - 1 || searchActive"
-                @click="emit('moveLesson', chapter.id, lesson.id, 'down')"
-              >
-                <ArrowDown :size="14" />
-              </button>
-              <button
-                type="button"
-                class="ch-icon-btn danger"
-                title="Xóa bài học"
-                aria-label="Xóa bài học"
-                @click="emit('deleteLesson', chapter.id, lesson)"
-              >
-                <Trash2 :size="15" />
-              </button>
-            </template>
+                <div class="ch-quiz-sub-copy">
+                  <button
+                    type="button"
+                    class="ch-quiz-sub-title"
+                    @click="emit('editQuiz', quiz, lesson)"
+                  >
+                    {{ quiz.settings.title }}
+                  </button>
+                  <div class="ch-quiz-sub-meta">
+                    <span
+                      class="ch-meta-chip"
+                      :class="quiz.slides.length > 0 ? 'quiz' : 'muted'"
+                    >
+                      {{ quiz.slides.length > 0 ? `${quiz.slides.length} câu hỏi` : 'Chưa có câu hỏi' }}
+                    </span>
+                    <span class="ch-meta-chip time">PIN: {{ quiz.pin }}</span>
+                    <span v-if="quiz.isAiGenerated" class="ch-meta-chip preview">
+                      <Sparkles :size="10" /> AI
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              <div class="ch-quiz-sub-actions">
+                <button
+                  type="button"
+                  class="ch-icon-btn"
+                  title="Xem chi tiết / Chơi thử Quiz"
+                  aria-label="Xem chi tiết Quiz"
+                  @click="emit('previewQuiz', quiz, lesson)"
+                >
+                  <Play :size="14" />
+                </button>
+                <button
+                  v-if="!readonly"
+                  type="button"
+                  class="ch-icon-btn"
+                  title="Mở trình soạn Quiz"
+                  aria-label="Mở trình soạn Quiz"
+                  @click="emit('editQuiz', quiz, lesson)"
+                >
+                  <Pencil :size="14" />
+                </button>
+                <button
+                  v-if="!readonly"
+                  type="button"
+                  class="ch-icon-btn danger"
+                  title="Xóa Quiz"
+                  aria-label="Xóa Quiz"
+                  @click="emit('deleteQuiz', quiz)"
+                >
+                  <Trash2 :size="14" />
+                </button>
+              </div>
+            </div>
           </div>
         </div>
       </div>

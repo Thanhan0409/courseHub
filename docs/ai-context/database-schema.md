@@ -64,8 +64,8 @@ Defined as the authoritative migrations in `backend/db-migration/src/main/resour
   5. **`CourseReview` (`COURSE_REVIEW`)** → `ReviewStatus` enum (`PENDING`, `APPROVED`, `REJECTED`), `submitted(...)` factory. Repository: `CourseReviewRepository` (`findTopByCourseIdOrderBySubmittedAtDescIdDesc`, `findByCourseIdInOrderBySubmittedAtDescIdDesc`, `deleteByCourseId`).
 - **Missing schema tables for planned future features**: No `QUESTION_THREAD`/`MESSAGE` (Q&A), `LIVE_SESSION`, `NOTIFICATION`, or `AUDIT_LOG` tables yet (to be added in future `V4__...` migrations when those features are implemented).
 
-### Frontend-Only Mock Domain Shapes (Not Persisted)
-- `frontend/src/models/course.ts` (`Course`, `CourseSection`, `CourseLesson`, `EnrolledStudent`) and `frontend/src/models/quiz.ts` (`QuizItem`, `QuizSlide`, `QuizSettings`, `QuizLobbyPlayer`, `QuizAnswerRecord`) are used exclusively for mock preview views (`mock-teacher-courses.ts`, `mock-quizzes.ts`).
+### Frontend-Only Client-Side Domain Shapes (Not Persisted to Oracle Yet)
+- `frontend/src/models/chapter.ts` (`Chapter`, `Lesson`, `LessonResource`) and `frontend/src/models/quiz.ts` (`QuizItem` with optional `courseId`/`lessonId`, `QuizSlide`, `QuizSettings`, `QuizLobbyPlayer`, `QuizAnswerRecord`) are persisted locally in browser `localStorage` (`teacherChapters` & `quiz` Pinia stores) pending Backend Content & Quiz Services.
 
 ---
 

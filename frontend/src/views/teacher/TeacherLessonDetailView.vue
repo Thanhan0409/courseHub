@@ -10,9 +10,12 @@ import {
   Download,
   ExternalLink,
   FileText,
+  HelpCircle,
+  ListChecks,
   Lock,
   Paperclip,
   Pencil,
+  Play,
   Plus,
   Sparkles,
   Trash2,
@@ -22,9 +25,12 @@ import TeacherSidebar from '../../components/teacher/TeacherSidebar.vue'
 import TeacherTopbar from '../../components/teacher/TeacherTopbar.vue'
 import LessonFormDialog from '../../components/teacher/chapters/LessonFormDialog.vue'
 import LessonVideoPlayer from '../../components/teacher/chapters/LessonVideoPlayer.vue'
+import { useAuthStore } from '../../stores/auth'
+import { useQuizStore } from '../../stores/quiz'
 import { useTeacherCoursesStore } from '../../stores/teacherCourses'
 import { useTeacherChaptersStore } from '../../stores/teacherChapters'
 import type { LessonFormInput } from '../../models/chapter'
+import type { QuizItem } from '../../models/quiz'
 import {
   buildYouTubeEmbedUrl,
   formatFileSize,
@@ -37,14 +43,17 @@ import '../../styles/teacher-chapters.css'
 
 const route = useRoute()
 const router = useRouter()
+const authStore = useAuthStore()
 const coursesStore = useTeacherCoursesStore()
 const chaptersStore = useTeacherChaptersStore()
+const quizStore = useQuizStore()
 
 const sidebarOpen = ref(false)
 const collapsedChapterIds = ref<Set<number>>(new Set())
 const lessonDialogOpen = ref(false)
 const dialogMode = ref<'edit' | 'create'>('edit')
 const deleteDialogOpen = ref(false)
+const deletingQuiz = ref<QuizItem | null>(null)
 
 const courseId = computed(() => Number(route.params.courseId))
 const lessonId = computed(() => Number(route.params.lessonId))
@@ -71,6 +80,14 @@ const videoResource = computed(() =>
 const documentResources = computed(() =>
   currentLesson.value ? getDocumentResources(currentLesson.value.resources) : [],
 )
+const lessonQuizzes = computed(() => {
+  if (!currentLesson.value || !Number.isFinite(courseId.value)) return []
+  return quizStore.getQuizzesByLesson(courseId.value, currentLesson.value.id)
+})
+
+function getOutlineQuizCount(targetLessonId: number): number {
+  return quizStore.getQuizzesByLesson(courseId.value, targetLessonId).length
+}
 
 const youtubeEmbedUrl = computed(() => {
   if (videoResource.value?.provider !== 'YOUTUBE') return null
@@ -161,7 +178,10 @@ function openCreateLesson() {
 
 async function handleLessonSubmit(input: LessonFormInput) {
   if (dialogMode.value === 'edit' && currentLesson.value) {
-    chaptersStore.updateLesson(courseId.value, currentLesson.value.id, input)
+    const updated = chaptersStore.updateLesson(courseId.value, currentLesson.value.id, input)
+    if (updated) {
+      quizStore.syncLessonQuizMetadata(courseId.value, updated.id, updated.lessonName)
+    }
     lessonDialogOpen.value = false
     return
   }
@@ -176,6 +196,62 @@ async function handleLessonSubmit(input: LessonFormInput) {
   }
 }
 
+function handleCreateQuiz() {
+  if (readonly.value || !currentLesson.value) return
+  const authorName = [authStore.account?.firstName, authStore.account?.lastName]
+    .filter(Boolean)
+    .join(' ')
+    .trim()
+  const created = quizStore.createLessonQuiz({
+    courseId: courseId.value,
+    lessonId: currentLesson.value.id,
+    courseTitle: course.value?.title,
+    lessonName: currentLesson.value.lessonName,
+    authorName: authorName || undefined,
+  })
+  void router.push({
+    name: 'quiz-editor',
+    params: { quizId: created.id },
+    query: {
+      returnTo: 'lesson',
+      courseId: String(courseId.value),
+      lessonId: String(currentLesson.value.id),
+    },
+  })
+}
+
+function handleEditQuiz(quiz: QuizItem) {
+  if (!currentLesson.value) return
+  void router.push({
+    name: 'quiz-editor',
+    params: { quizId: quiz.id },
+    query: {
+      returnTo: 'lesson',
+      courseId: String(courseId.value),
+      lessonId: String(currentLesson.value.id),
+    },
+  })
+}
+
+function handlePreviewQuiz(quiz: QuizItem) {
+  if (!currentLesson.value) return
+  void router.push({
+    name: 'quiz-detail',
+    params: { quizId: quiz.id },
+    query: {
+      returnTo: 'lesson',
+      courseId: String(courseId.value),
+      lessonId: String(currentLesson.value.id),
+    },
+  })
+}
+
+function confirmDeleteQuiz() {
+  if (!deletingQuiz.value) return
+  quizStore.deleteQuiz(deletingQuiz.value.id)
+  deletingQuiz.value = null
+}
+
 async function confirmDeleteLesson() {
   if (!currentChapter.value || !currentLesson.value) return
   const fallback = nextLesson.value ?? prevLesson.value
@@ -186,6 +262,7 @@ async function confirmDeleteLesson() {
   )
   deleteDialogOpen.value = false
   if (!deleted) return
+  quizStore.deleteQuizzesByLesson(courseId.value, currentLesson.value.id)
 
   if (fallback) {
     await router.replace({
@@ -237,6 +314,9 @@ async function confirmDeleteLesson() {
           </div>
 
           <div v-if="!readonly" class="ld-header-actions">
+            <button type="button" class="btn btn-brand" @click="handleCreateQuiz">
+              <HelpCircle :size="15" /> Tạo quiz
+            </button>
             <button type="button" class="btn btn-outline-brand" @click="openEditLesson">
               <Pencil :size="15" /> Chỉnh sửa bài học
             </button>
@@ -339,6 +419,73 @@ async function confirmDeleteLesson() {
               </template>
             </section>
 
+            <!-- Lesson Quizzes -->
+            <section class="ld-card">
+              <div class="ld-card-head">
+                <div>
+                  <span class="res-kicker">KIỂM TRA KIẾN THỨC</span>
+                  <h2>Bài tập Quiz ({{ lessonQuizzes.length }})</h2>
+                </div>
+                <button
+                  v-if="!readonly"
+                  type="button"
+                  class="btn btn-outline-brand res-btn-sm"
+                  @click="handleCreateQuiz"
+                >
+                  <Plus :size="14" /> Tạo quiz mới
+                </button>
+              </div>
+
+              <div v-if="lessonQuizzes.length" class="ld-quiz-list">
+                <div v-for="quiz in lessonQuizzes" :key="quiz.id" class="ld-quiz-item">
+                  <div class="ld-quiz-icon" aria-hidden="true">
+                    <ListChecks :size="17" />
+                  </div>
+                  <div class="ld-doc-copy">
+                    <strong>{{ quiz.settings.title }}</strong>
+                    <span>
+                      {{ quiz.slides.length > 0 ? `${quiz.slides.length} câu hỏi` : 'Chưa có câu hỏi' }}
+                      · PIN {{ quiz.pin }}
+                    </span>
+                  </div>
+                  <div class="ld-quiz-actions">
+                    <button
+                      type="button"
+                      class="ch-icon-btn"
+                      title="Xem chi tiết / Chơi thử Quiz"
+                      aria-label="Xem chi tiết Quiz"
+                      @click="handlePreviewQuiz(quiz)"
+                    >
+                      <Play :size="15" />
+                    </button>
+                    <button
+                      v-if="!readonly"
+                      type="button"
+                      class="ch-icon-btn"
+                      title="Mở trình soạn Quiz"
+                      aria-label="Mở trình soạn Quiz"
+                      @click="handleEditQuiz(quiz)"
+                    >
+                      <Pencil :size="15" />
+                    </button>
+                    <button
+                      v-if="!readonly"
+                      type="button"
+                      class="ch-icon-btn danger"
+                      title="Xóa Quiz"
+                      aria-label="Xóa Quiz"
+                      @click="deletingQuiz = quiz"
+                    >
+                      <Trash2 :size="15" />
+                    </button>
+                  </div>
+                </div>
+              </div>
+              <p v-else class="ld-empty-copy" style="margin-bottom: 0">
+                Bài học này chưa có bài tập Quiz. Nhấn “Tạo quiz mới” để mở trình soạn Quiz Studio.
+              </p>
+            </section>
+
             <!-- Lesson Document Resources -->
             <section class="ld-card">
               <div class="ld-card-head">
@@ -436,6 +583,13 @@ async function confirmDeleteLesson() {
                     >
                       <component :is="item.primaryType === 'VIDEO' ? Video : FileText" :size="14" />
                       <span>{{ item.lessonName }}</span>
+                      <span
+                        v-if="getOutlineQuizCount(item.id) > 0"
+                        class="ld-outline-quiz-pill"
+                        :title="`${getOutlineQuizCount(item.id)} bài Quiz`"
+                      >
+                        {{ getOutlineQuizCount(item.id) }}Q
+                      </span>
                       <small v-if="item.durationText">{{ item.durationText }}</small>
                     </RouterLink>
                   </div>
@@ -516,6 +670,31 @@ async function confirmDeleteLesson() {
           <div class="dialog-actions">
             <button type="button" class="btn ghost-btn" @click="deleteDialogOpen = false">Hủy</button>
             <button type="button" class="btn danger-btn" @click="confirmDeleteLesson">Xác nhận xóa</button>
+          </div>
+        </div>
+      </div>
+
+      <div
+        v-if="deletingQuiz"
+        class="dialog-backdrop"
+        role="presentation"
+        @mousedown.self="deletingQuiz = null"
+      >
+        <div class="dialog-card" role="alertdialog" aria-modal="true" aria-labelledby="ld-delete-quiz-title">
+          <div class="dialog-icon danger">
+            <Trash2 :size="21" />
+          </div>
+          <h2 id="ld-delete-quiz-title">Xóa bài Quiz này?</h2>
+          <p>
+            Bài Quiz <strong>“{{ deletingQuiz.settings.title }}”</strong>
+            <template v-if="deletingQuiz.slides.length > 0">
+              ({{ deletingQuiz.slides.length }} câu hỏi)
+            </template>
+            sẽ bị xóa khỏi bài học này.
+          </p>
+          <div class="dialog-actions">
+            <button type="button" class="btn ghost-btn" @click="deletingQuiz = null">Hủy</button>
+            <button type="button" class="btn danger-btn" @click="confirmDeleteQuiz">Xác nhận xóa</button>
           </div>
         </div>
       </div>

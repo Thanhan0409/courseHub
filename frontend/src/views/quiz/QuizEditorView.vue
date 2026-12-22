@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { AlertCircle, ArrowRight, Eye, Plus, Settings } from 'lucide-vue-next'
+import { AlertCircle, ArrowLeft, ArrowRight, BookOpen, Eye, Plus, Settings } from 'lucide-vue-next'
 import QuizBrandLogo from '../../components/quiz/QuizBrandLogo.vue'
 import QuizPdfUploadModal from '../../components/quiz/QuizPdfUploadModal.vue'
 import QuizSettingsModal from '../../components/quiz/QuizSettingsModal.vue'
@@ -30,12 +30,48 @@ const quiz = computed(() => {
   return existing ?? null
 })
 
+const linkedCourseId = computed<number | null>(() => {
+  const fromQuery = Number(route.query.courseId)
+  if (Number.isFinite(fromQuery) && fromQuery > 0) return fromQuery
+  const fromQuiz = quiz.value?.courseId
+  return typeof fromQuiz === 'number' && Number.isFinite(fromQuiz) && fromQuiz > 0 ? fromQuiz : null
+})
+
+const linkedLessonId = computed<number | null>(() => {
+  const fromQuery = Number(route.query.lessonId)
+  if (Number.isFinite(fromQuery) && fromQuery > 0) return fromQuery
+  const fromQuiz = quiz.value?.lessonId
+  return typeof fromQuiz === 'number' && Number.isFinite(fromQuiz) && fromQuiz > 0 ? fromQuiz : null
+})
+
+const returnToTarget = computed<'lesson' | 'course' | 'quiz'>(() => {
+  if (route.query.returnTo === 'lesson' && linkedCourseId.value && linkedLessonId.value) {
+    return 'lesson'
+  }
+  if (linkedCourseId.value) {
+    return 'course'
+  }
+  return 'quiz'
+})
+
 watch(
   quizId,
   (id) => {
     if (id === 'new') {
-      const created = quizStore.createDraftQuiz('Bài Quiz mới của tôi')
-      void router.replace({ name: 'quiz-editor', params: { quizId: created.id } })
+      const qCourseId = Number(route.query.courseId)
+      const qLessonId = Number(route.query.lessonId)
+      const created =
+        Number.isFinite(qCourseId) && qCourseId > 0 && Number.isFinite(qLessonId) && qLessonId > 0
+          ? quizStore.createLessonQuiz({
+              courseId: qCourseId,
+              lessonId: qLessonId,
+            })
+          : quizStore.createDraftQuiz('Bài Quiz mới của tôi')
+      void router.replace({
+        name: 'quiz-editor',
+        params: { quizId: created.id },
+        query: route.query,
+      })
       return
     }
     const target = quizStore.getQuizById(id)
@@ -137,6 +173,21 @@ function handleSaveSettings(updated: QuizSettings) {
 }
 
 function handleDone() {
+  if (returnToTarget.value === 'lesson' && linkedCourseId.value && linkedLessonId.value) {
+    void router.push({
+      name: 'teacher-lesson-detail',
+      params: { courseId: linkedCourseId.value, lessonId: linkedLessonId.value },
+    })
+    return
+  }
+  if (returnToTarget.value === 'course' && linkedCourseId.value) {
+    void router.push({
+      name: 'teacher-course-detail',
+      params: { courseId: linkedCourseId.value },
+      query: { tab: 'content' },
+    })
+    return
+  }
   if (!quiz.value) {
     void router.push({ name: 'quiz-hub' })
     return
@@ -171,7 +222,16 @@ onUnmounted(() => {
       <div class="topbar-left">
         <QuizBrandLogo compact />
         <button type="button" class="q-editor-btn q-editor-btn-done" @click="handleDone">
-          Hoàn tất
+          <ArrowLeft v-if="returnToTarget !== 'quiz'" :size="15" />
+          <span>
+            {{
+              returnToTarget === 'lesson'
+                ? 'Hoàn tất & về bài học'
+                : returnToTarget === 'course'
+                  ? 'Hoàn tất & về khóa học'
+                  : 'Hoàn tất'
+            }}
+          </span>
         </button>
         <button
           type="button"
@@ -184,15 +244,24 @@ onUnmounted(() => {
         </button>
       </div>
 
-      <button
-        v-if="quiz"
-        type="button"
-        class="topbar-title-btn"
-        title="Nhấn để mở cài đặt tiêu đề & ảnh bìa"
-        @click="settingsOpen = true"
-      >
-        {{ quiz.settings.title }}
-      </button>
+      <div v-if="quiz" class="topbar-center-group">
+        <button
+          type="button"
+          class="topbar-title-btn"
+          title="Nhấn để mở cài đặt tiêu đề & ảnh bìa"
+          @click="settingsOpen = true"
+        >
+          {{ quiz.settings.title }}
+        </button>
+        <span
+          v-if="quiz.lessonName"
+          class="topbar-lesson-badge"
+          :title="`Gắn với bài học: ${quiz.lessonName}`"
+        >
+          <BookOpen :size="12" />
+          <span>{{ quiz.lessonName }}</span>
+        </span>
+      </div>
 
       <div class="topbar-right">
         <span class="autosave-text">{{ savedAgoText }}</span>
@@ -317,8 +386,15 @@ onUnmounted(() => {
   gap: 12px;
 }
 
+.topbar-center-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
 .topbar-title-btn {
-  max-width: 340px;
+  max-width: 300px;
   padding: 5px 12px;
   border: 1px solid transparent;
   border-radius: 8px;
@@ -335,6 +411,26 @@ onUnmounted(() => {
 .topbar-title-btn:hover {
   border-color: rgba(111, 238, 255, 0.35);
   color: #ffffff;
+}
+
+.topbar-lesson-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 210px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: rgba(111, 238, 255, 0.14);
+  border: 1px solid rgba(111, 238, 255, 0.28);
+  color: #9ff3ff;
+  font-size: 11.5px;
+  font-weight: 700;
+}
+
+.topbar-lesson-badge > span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .topbar-right {

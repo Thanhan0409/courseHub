@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
+import { useRouter } from 'vue-router'
 import {
   AlertTriangle,
   BookOpen,
@@ -9,6 +10,7 @@ import {
   FileText,
   FolderPlus,
   Layers,
+  ListChecks,
   Lock,
   Plus,
   Search,
@@ -16,8 +18,12 @@ import {
   Video,
   X,
 } from 'lucide-vue-next'
+import { useAuthStore } from '../../../stores/auth'
+import { useQuizStore } from '../../../stores/quiz'
+import { useTeacherCoursesStore } from '../../../stores/teacherCourses'
 import { useTeacherChaptersStore } from '../../../stores/teacherChapters'
 import type { Chapter, ChapterFormInput, Lesson, LessonFormInput } from '../../../models/chapter'
+import type { QuizItem } from '../../../models/quiz'
 import ChapterAccordionCard from './ChapterAccordionCard.vue'
 import ChapterFormDialog from './ChapterFormDialog.vue'
 import LessonFormDialog from './LessonFormDialog.vue'
@@ -29,6 +35,7 @@ type DragPayload =
 type DeleteTarget =
   | { kind: 'chapter'; chapter: Chapter }
   | { kind: 'lesson'; chapterId: number; lesson: Lesson }
+  | { kind: 'quiz'; quiz: QuizItem }
 
 const props = withDefaults(
   defineProps<{
@@ -42,7 +49,11 @@ const props = withDefaults(
   },
 )
 
+const router = useRouter()
+const authStore = useAuthStore()
+const coursesStore = useTeacherCoursesStore()
 const chaptersStore = useTeacherChaptersStore()
+const quizStore = useQuizStore()
 
 const searchQuery = ref('')
 const collapsedChapterIds = ref<Set<number>>(new Set())
@@ -64,6 +75,23 @@ const chapters = computed(() => chaptersStore.getChapters(props.courseId))
 const stats = computed(() => chaptersStore.getCourseStats(props.courseId))
 const hasEnoughLessons = computed(() => stats.value.lessonCount >= props.minLessonsForReview)
 
+const lessonQuizzesMap = computed<Record<number, QuizItem[]>>(() => {
+  const map: Record<number, QuizItem[]> = {}
+  for (const chapter of chapters.value) {
+    for (const lesson of chapter.lessons) {
+      const linked = quizStore.getQuizzesByLesson(props.courseId, lesson.id)
+      if (linked.length > 0) {
+        map[lesson.id] = linked
+      }
+    }
+  }
+  return map
+})
+
+const quizCount = computed(() =>
+  Object.values(lessonQuizzesMap.value).reduce((sum, items) => sum + items.length, 0),
+)
+
 const normalizedQuery = computed(() => searchQuery.value.trim().toLocaleLowerCase('vi'))
 const isSearchActive = computed(() => normalizedQuery.value.length > 0)
 
@@ -73,9 +101,15 @@ const filteredChapters = computed(() => {
   return chapters.value
     .map((chapter) => {
       const chapterMatches = chapter.chapterName.toLocaleLowerCase('vi').includes(q)
-      const matchedLessons = chapter.lessons.filter(lesson =>
-        `${lesson.lessonName} ${lesson.description}`.toLocaleLowerCase('vi').includes(q),
-      )
+      const matchedLessons = chapter.lessons.filter((lesson) => {
+        const lessonMatches = `${lesson.lessonName} ${lesson.description}`
+          .toLocaleLowerCase('vi')
+          .includes(q)
+        const quizMatches = (lessonQuizzesMap.value[lesson.id] ?? []).some((quiz) =>
+          quiz.settings.title.toLocaleLowerCase('vi').includes(q),
+        )
+        return lessonMatches || quizMatches
+      })
       if (chapterMatches) return chapter
       if (matchedLessons.length > 0) {
         return { ...chapter, lessons: matchedLessons }
@@ -169,7 +203,10 @@ function openEditLesson(lesson: Lesson) {
 
 function handleLessonSubmit(input: LessonFormInput) {
   if (editingLesson.value) {
-    chaptersStore.updateLesson(props.courseId, editingLesson.value.id, input)
+    const updated = chaptersStore.updateLesson(props.courseId, editingLesson.value.id, input)
+    if (updated) {
+      quizStore.syncLessonQuizMetadata(props.courseId, updated.id, updated.lessonName)
+    }
   } else {
     chaptersStore.createLesson(props.courseId, input)
     const next = new Set(collapsedChapterIds.value)
@@ -185,6 +222,55 @@ function handleDuplicateLesson(chapterId: number, lesson: Lesson) {
   chaptersStore.duplicateLesson(props.courseId, chapterId, lesson.id)
 }
 
+function handleCreateQuiz(lesson: Lesson) {
+  if (props.readonly) return
+  const course = coursesStore.getCourse(props.courseId)
+  const authorName = [authStore.account?.firstName, authStore.account?.lastName]
+    .filter(Boolean)
+    .join(' ')
+    .trim()
+  const created = quizStore.createLessonQuiz({
+    courseId: props.courseId,
+    lessonId: lesson.id,
+    courseTitle: course?.title,
+    lessonName: lesson.lessonName,
+    authorName: authorName || undefined,
+  })
+  void router.push({
+    name: 'quiz-editor',
+    params: { quizId: created.id },
+    query: {
+      returnTo: 'course',
+      courseId: String(props.courseId),
+      lessonId: String(lesson.id),
+    },
+  })
+}
+
+function handleEditQuiz(quiz: QuizItem, lesson: Lesson) {
+  void router.push({
+    name: 'quiz-editor',
+    params: { quizId: quiz.id },
+    query: {
+      returnTo: 'course',
+      courseId: String(props.courseId),
+      lessonId: String(lesson.id),
+    },
+  })
+}
+
+function handlePreviewQuiz(quiz: QuizItem, lesson: Lesson) {
+  void router.push({
+    name: 'quiz-detail',
+    params: { quizId: quiz.id },
+    query: {
+      returnTo: 'course',
+      courseId: String(props.courseId),
+      lessonId: String(lesson.id),
+    },
+  })
+}
+
 function requestDeleteChapter(chapter: Chapter) {
   if (props.readonly) return
   deleteTarget.value = { kind: 'chapter', chapter }
@@ -195,16 +281,26 @@ function requestDeleteLesson(chapterId: number, lesson: Lesson) {
   deleteTarget.value = { kind: 'lesson', chapterId, lesson }
 }
 
+function requestDeleteQuiz(quiz: QuizItem) {
+  if (props.readonly) return
+  deleteTarget.value = { kind: 'quiz', quiz }
+}
+
 function confirmDelete() {
   if (!deleteTarget.value) return
   if (deleteTarget.value.kind === 'chapter') {
+    const lessonIds = deleteTarget.value.chapter.lessons.map((lesson) => lesson.id)
     chaptersStore.deleteChapter(props.courseId, deleteTarget.value.chapter.id)
-  } else {
+    quizStore.deleteQuizzesByLessons(props.courseId, lessonIds)
+  } else if (deleteTarget.value.kind === 'lesson') {
     chaptersStore.deleteLesson(
       props.courseId,
       deleteTarget.value.chapterId,
       deleteTarget.value.lesson.id,
     )
+    quizStore.deleteQuizzesByLesson(props.courseId, deleteTarget.value.lesson.id)
+  } else {
+    quizStore.deleteQuiz(deleteTarget.value.quiz.id)
   }
   deleteTarget.value = null
 }
@@ -354,6 +450,13 @@ function resetDragState() {
           <strong>{{ stats.documentCount }}</strong>
         </div>
       </div>
+      <div class="ch-stat-pill">
+        <span class="ch-stat-icon teal"><ListChecks :size="16" /></span>
+        <div>
+          <small>Quiz bài tập</small>
+          <strong>{{ quizCount }}</strong>
+        </div>
+      </div>
     </div>
 
     <!-- Toolbar -->
@@ -429,6 +532,7 @@ function resetDragState() {
         :search-active="isSearchActive"
         :is-chapter-drop-target="chapterDropIndex === index"
         :lesson-drop-target-id="lessonDropTargetId"
+        :lesson-quizzes-map="lessonQuizzesMap"
         @toggle="toggleChapter"
         @edit-chapter="openEditChapter"
         @delete-chapter="requestDeleteChapter"
@@ -438,6 +542,10 @@ function resetDragState() {
         @duplicate-lesson="handleDuplicateLesson"
         @delete-lesson="requestDeleteLesson"
         @move-lesson="handleMoveLesson"
+        @create-quiz="handleCreateQuiz"
+        @edit-quiz="handleEditQuiz"
+        @preview-quiz="handlePreviewQuiz"
+        @delete-quiz="requestDeleteQuiz"
         @chapter-drag-start="onChapterDragStart"
         @chapter-drag-over="onChapterDragOver"
         @chapter-drop="onChapterDrop"
@@ -478,7 +586,13 @@ function resetDragState() {
             <Trash2 :size="21" />
           </div>
           <h2 id="ch-delete-title">
-            {{ deleteTarget.kind === 'chapter' ? 'Xóa chương học này?' : 'Xóa bài học này?' }}
+            {{
+              deleteTarget.kind === 'chapter'
+                ? 'Xóa chương học này?'
+                : deleteTarget.kind === 'lesson'
+                  ? 'Xóa bài học này?'
+                  : 'Xóa bài Quiz này?'
+            }}
           </h2>
           <p v-if="deleteTarget.kind === 'chapter'">
             Chương <strong>“{{ deleteTarget.chapter.chapterName }}”</strong>
@@ -487,8 +601,15 @@ function resetDragState() {
             </template>
             sẽ bị xóa khỏi khóa học.
           </p>
+          <p v-else-if="deleteTarget.kind === 'lesson'">
+            Bài học <strong>“{{ deleteTarget.lesson.lessonName }}”</strong> cùng video, tài liệu và các bài Quiz đính kèm sẽ bị xóa khỏi chương.
+          </p>
           <p v-else>
-            Bài học <strong>“{{ deleteTarget.lesson.lessonName }}”</strong> cùng video và tài liệu đính kèm sẽ bị xóa khỏi chương.
+            Bài Quiz <strong>“{{ deleteTarget.quiz.settings.title }}”</strong>
+            <template v-if="deleteTarget.quiz.slides.length > 0">
+              ({{ deleteTarget.quiz.slides.length }} câu hỏi)
+            </template>
+            sẽ bị xóa khỏi bài học này.
           </p>
           <div class="dialog-actions">
             <button type="button" class="btn ghost-btn" @click="deleteTarget = null">Hủy</button>
