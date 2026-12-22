@@ -93,6 +93,10 @@ export interface QuizSettings {
 export interface QuizItem {
   id: string
   pin: string
+  courseId?: number | null
+  lessonId?: number | null
+  courseTitle?: string
+  lessonName?: string
   authorName: string
   authorHandle: string
   authorRole: 'teacher' | 'student'

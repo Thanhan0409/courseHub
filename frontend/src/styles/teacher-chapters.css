@@ -80,7 +80,7 @@
 /* Stats strip */
 .ch-stats-strip {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 12px;
 }
 
@@ -126,6 +126,15 @@
 .ch-stat-icon.amber {
   background: var(--ts-warning-bg);
   color: var(--ts-warning-ink);
+}
+
+.ch-stat-icon.teal {
+  background: rgba(13, 148, 136, 0.14);
+  color: #0f766e;
+}
+
+:root[data-teacher-theme='dark'] .ch-stat-icon.teal {
+  color: #5eead4;
 }
 
 .ch-stat-pill small {
@@ -412,6 +421,18 @@
   gap: 8px;
 }
 
+.ch-lesson-block {
+  display: flex;
+  flex-direction: column;
+  border-radius: 12px;
+  transition: box-shadow 0.15s ease;
+}
+
+.ch-lesson-block.is-lesson-drop > .ch-lesson-row {
+  border-color: var(--ts-brand);
+  box-shadow: 0 -2px 0 0 var(--ts-brand);
+}
+
 .ch-lesson-row {
   display: flex;
   align-items: center;
@@ -530,6 +551,190 @@
 .ch-meta-chip.muted {
   background: var(--ts-surface-subtle);
   color: var(--ts-muted);
+}
+
+.ch-meta-chip.quiz {
+  background: rgba(13, 148, 136, 0.13);
+  color: #0f766e;
+}
+
+:root[data-teacher-theme='dark'] .ch-meta-chip.quiz {
+  background: rgba(45, 212, 191, 0.16);
+  color: #5eead4;
+}
+
+.ch-meta-chip-btn {
+  border: 1px solid rgba(13, 148, 136, 0.28);
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+
+.ch-meta-chip-btn:hover {
+  background: rgba(13, 148, 136, 0.22);
+  border-color: rgba(13, 148, 136, 0.45);
+}
+
+.ch-quiz-chip-chevron {
+  transition: transform 0.16s ease;
+}
+
+.ch-quiz-chip-chevron.rotated {
+  transform: rotate(180deg);
+}
+
+.ch-quiz-create-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 10px;
+  margin-right: 4px;
+  border: 1px solid rgba(13, 148, 136, 0.34);
+  border-radius: 8px;
+  background: rgba(13, 148, 136, 0.1);
+  color: #0f766e;
+  font-size: 12px;
+  font-weight: 700;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.ch-quiz-create-btn:hover {
+  background: #0d9488;
+  border-color: #0d9488;
+  color: #ffffff;
+}
+
+:root[data-teacher-theme='dark'] .ch-quiz-create-btn {
+  background: rgba(45, 212, 191, 0.14);
+  border-color: rgba(45, 212, 191, 0.32);
+  color: #5eead4;
+}
+
+:root[data-teacher-theme='dark'] .ch-quiz-create-btn:hover {
+  background: #0d9488;
+  border-color: #14b8a6;
+  color: #ffffff;
+}
+
+/* Nested Lesson Quiz Branch (Dropdown under Lesson) */
+.ch-lesson-quiz-branch {
+  position: relative;
+  margin: 6px 0 2px 34px;
+  padding-left: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ch-lesson-quiz-branch::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: -6px;
+  bottom: 18px;
+  width: 2px;
+  border-radius: 999px;
+  background: rgba(13, 148, 136, 0.32);
+}
+
+.ch-quiz-subrow {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 12px;
+  border: 1px solid rgba(13, 148, 136, 0.26);
+  border-radius: 10px;
+  background: var(--ts-surface-subtle);
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.ch-quiz-subrow::before {
+  content: '';
+  position: absolute;
+  left: -16px;
+  top: 50%;
+  width: 15px;
+  height: 2px;
+  background: rgba(13, 148, 136, 0.32);
+}
+
+.ch-quiz-subrow:hover {
+  border-color: #0d9488;
+  background: var(--ts-surface);
+}
+
+.ch-quiz-subrow-main {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: 1;
+  min-width: 0;
+}
+
+.ch-quiz-sub-icon {
+  flex: none;
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  background: rgba(13, 148, 136, 0.14);
+  color: #0f766e;
+  display: grid;
+  place-items: center;
+}
+
+:root[data-teacher-theme='dark'] .ch-quiz-sub-icon {
+  background: rgba(45, 212, 191, 0.16);
+  color: #5eead4;
+}
+
+.ch-quiz-sub-copy {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.ch-quiz-sub-title {
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--ts-ink);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 700;
+  text-align: left;
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ch-quiz-sub-title:hover {
+  color: #0f766e;
+  text-decoration: underline;
+}
+
+:root[data-teacher-theme='dark'] .ch-quiz-sub-title:hover {
+  color: #5eead4;
+}
+
+.ch-quiz-sub-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.ch-quiz-sub-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
 }
 
 .ch-lesson-actions {
@@ -1813,11 +2018,51 @@
   color: var(--ts-muted);
 }
 
+/* Lesson Detail Quiz Card */
+.ld-quiz-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ld-quiz-item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 14px;
+  border: 1px solid rgba(13, 148, 136, 0.25);
+  border-radius: 12px;
+  background: var(--ts-surface-subtle);
+}
+
+.ld-quiz-icon {
+  flex: none;
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  background: rgba(13, 148, 136, 0.14);
+  color: #0f766e;
+  display: grid;
+  place-items: center;
+}
+
+:root[data-teacher-theme='dark'] .ld-quiz-icon {
+  background: rgba(45, 212, 191, 0.16);
+  color: #5eead4;
+}
+
+.ld-quiz-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+}
+
 /* Sidebar chapter outline on lesson detail */
 .ld-side-col {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 16px;
 }
 
 .ld-outline-card {
@@ -1917,6 +2162,21 @@
   color: var(--ts-muted);
 }
 
+.ld-outline-quiz-pill {
+  flex: none !important;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(13, 148, 136, 0.14);
+  color: #0f766e;
+  font-size: 10.5px;
+  font-weight: 800;
+}
+
+:root[data-teacher-theme='dark'] .ld-outline-quiz-pill {
+  background: rgba(45, 212, 191, 0.16);
+  color: #5eead4;
+}
+
 .ld-nav-footer {
   display: flex;
   align-items: center;
@@ -1963,6 +2223,12 @@
     justify-content: flex-end;
     padding-top: 6px;
     border-top: 1px solid var(--ts-border);
+    flex-wrap: wrap;
+  }
+
+  .ch-lesson-quiz-branch {
+    margin-left: 16px;
+    padding-left: 12px;
   }
 
   .ld-wrap {
