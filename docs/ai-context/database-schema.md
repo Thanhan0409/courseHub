@@ -25,7 +25,7 @@ All three business backend modules (`auth`, `users`, `courses`) and the migratio
   ```
   (ensuring Hibernate 7 maps Java `Instant` to Oracle `TIMESTAMP` columns in UTC without `ORA-18716` across `auth`, `users`, and `courses`).
 - **Environment Files**:
-  - `backend/.env.example` documents the 3 required keys (`SPRING_DATASOURCE_URL`, `SPRING_DATASOURCE_USERNAME`, `SPRING_DATASOURCE_PASSWORD`) plus optional Docker, port, and feature override variables (`DOCKER_DATASOURCE_URL`, `ORACLE_DOCKER_PORT`, `GATEWAY_PORT`, `AUTH_PORT`, `USERS_PORT`, `COURSES_PORT`, `TEACHER_REGISTRATION_FEE`).
+  - `backend/.env.example` documents the 3 required keys (`SPRING_DATASOURCE_URL`, `SPRING_DATASOURCE_USERNAME`, `SPRING_DATASOURCE_PASSWORD`) plus optional Docker, port, teacher fee, and Cloudinary variables (`DOCKER_DATASOURCE_URL`, `ORACLE_DOCKER_PORT`, `GATEWAY_PORT`, `AUTH_PORT`, `USERS_PORT`, `COURSES_PORT`, `TEACHER_REGISTRATION_FEE`, `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, `CLOUDINARY_API_SECRET`, `CLOUDINARY_BASE_FOLDER`).
   - `backend/.env` is local and gitignored via `.gitignore` (values intentionally redacted).
 - **Schema Control**: Hibernate DDL auto-mutation is explicitly disabled (`spring.jpa.hibernate.ddl-auto=none`) so schema evolution is managed exclusively by Flyway in `backend/db-migration/`.
 
@@ -33,8 +33,8 @@ All three business backend modules (`auth`, `users`, `courses`) and the migratio
 
 ## 2. Relational Schema, JPA Entities & Runtime Storage
 
-### Relational Oracle Schema (26 Tables — Implemented in Flyway Migrations `V1` + `V2` + `V3`)
-Defined as the authoritative migrations in `backend/db-migration/src/main/resources/db/migration/V1__init_coursehub_schema.sql`, `V2__add_auth_refresh_token_and_update_user_account.sql`, and `V3__add_teacher_registration_and_seed_categories.sql` (ERD synced in `docs/database/coursehub.dbml`; `backend/CourseHubDB.sql` retains the V1 baseline reference copy):
+### Relational Oracle Schema (26 Tables — Implemented in Flyway Migrations `V1` + `V2` + `V3` + `V4`)
+Defined as the authoritative migrations in `backend/db-migration/src/main/resources/db/migration/V1__init_coursehub_schema.sql`, `V2__add_auth_refresh_token_and_update_user_account.sql`, `V3__add_teacher_registration_and_seed_categories.sql`, and `V4__enrich_chapter_and_lesson_columns.sql` (ERD synced in `docs/database/coursehub.dbml`; `backend/CourseHubDB.sql` retains the V1 baseline reference copy):
 
 | Domain Group | Tables (26 total) | Key Constraints & Relationships |
 | :--- | :--- | :--- |
@@ -62,6 +62,9 @@ Defined as the authoritative migrations in `backend/db-migration/src/main/resour
   3. **`CourseThumbnail` (`COURSE_THUMBNAIL`)** → Shared PK `COURSE_ID`, `Provider` enum (`CLOUDINARY`, `EXTERNAL`). Repository: `CourseThumbnailRepository` (`findByCourseIdIn`).
   4. **`CourseCategory` (`COURSE_CATEGORY`)** → `CourseCategoryRepository` (`findByCourseId`, `findByCourseIdIn`, `deleteByCourseId`).
   5. **`CourseReview` (`COURSE_REVIEW`)** → `ReviewStatus` enum (`PENDING`, `APPROVED`, `REJECTED`), `submitted(...)` factory. Repository: `CourseReviewRepository` (`findTopByCourseIdOrderBySubmittedAtDescIdDesc`, `findByCourseIdInOrderBySubmittedAtDescIdDesc`, `deleteByCourseId`).
+  6. **`Chapter` (`CHAPTER`)** → `DISPLAY_ORDER >= 0`, `CREATED_AT`, `UPDATED_AT`. Repository: `ChapterRepository` (`findByCourseIdOrderByDisplayOrderAscIdAsc`, `findByIdAndCourseId`, `countByCourseId`, `deleteByCourseId`).
+  7. **`Lesson` (`LESSON`)** → `DESCRIPTION` (`VARCHAR2(2000 CHAR)`), `IS_PREVIEW` (`NUMBER(1)` via Hibernate `NumericBooleanConverter`), `DISPLAY_ORDER >= 0`, `CREATED_AT`, `UPDATED_AT`. Repository: `LessonRepository` (`findByChapterIdOrderByDisplayOrderAscIdAsc`, `findByChapterIdInOrderByDisplayOrderAscIdAsc`, `countByCourseId`, batch `GROUP BY` `countByCourseIdIn`, `deleteByChapterId`, `deleteByChapterIdIn`).
+  8. **`LessonResource` (`LESSON_RESOURCE`)** → `MediaKind` (`VIDEO`, `DOCUMENT`), `Provider` (`CLOUDINARY`, `YOUTUBE`, `EXTERNAL`). Repository: `LessonResourceRepository` (`findByLessonIdOrderByIdAsc`, `findByLessonIdInOrderByIdAsc`, `existsByProviderPublicId`, `deleteByLessonId`, `deleteByLessonIdIn`).
 - **Missing schema tables for planned future features**: No `QUESTION_THREAD`/`MESSAGE` (Q&A), `LIVE_SESSION`, `NOTIFICATION`, or `AUDIT_LOG` tables yet (to be added in future `V4__...` migrations when those features are implemented).
 
 ### Frontend-Only Client-Side Domain Shapes (Not Persisted to Oracle Yet)
@@ -76,6 +79,7 @@ Defined as the authoritative migrations in `backend/db-migration/src/main/resour
   - `V1__init_coursehub_schema.sql` — Verified applied on local Oracle `COURSEHUB` schema (24 initial tables + `flyway_schema_history`).
   - `V2__add_auth_refresh_token_and_update_user_account.sql` — Verified applied on local Oracle `COURSEHUB` schema (refines `USER_ACCOUNT` with `PHONE`, `AVATAR_URL`, `ROLE`; drops `IS_ADMIN`/`IS_TEACHER`; creates `AUTH_REFRESH_TOKEN` -> 25 business tables total).
   - `V3__add_teacher_registration_and_seed_categories.sql` — Verified applied on local Oracle `COURSEHUB` schema (creates `TEACHER_REGISTRATION` with `IX_TEACHER_REG_USER_ID`, seeds 18 K-12 and professional categories into `CATEGORY` -> 26 business tables total).
+  - `V4__enrich_chapter_and_lesson_columns.sql` — Verified applied on local Oracle `COURSEHUB` schema (adds `DISPLAY_ORDER`, `CREATED_AT`, `UPDATED_AT` to `CHAPTER` and `DESCRIPTION VARCHAR2(2000 CHAR)`, `IS_PREVIEW NUMBER(1)`, `CREATED_AT`, `UPDATED_AT` to `LESSON`).
 - **Safety flags**: `validateMigrationNaming=true`, `baselineOnMigrate=false`, `cleanDisabled=true`.
 - **Execution helpers**:
   - Local CLI: `backend/db-migration/migrate.ps1` (`info`, `migrate`, `validate`, `repair`, `baseline`) or via `backend/dev.ps1` (`migrate`, `migrate-info`, `migrate-validate`, `up -Migrate`), reading `SPRING_DATASOURCE_*` from `backend/.env` or process environment variables.

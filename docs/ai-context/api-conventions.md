@@ -61,19 +61,31 @@ Base path: `/api/users` (`backend/users/src/main/java/com/coursehub/users/contro
 
 ## 2C. Implemented Business Endpoints (`backend/courses`)
 
-Base paths: `/api/courses/categories` (`CategoryController.java`) and `/api/courses/teacher` (`TeacherCourseController.java`).
+Base paths: `/api/courses/categories` (`CategoryController.java`), `/api/courses/teacher` (`TeacherCourseController.java`), `/api/courses/teacher/{courseId}/chapters` (`TeacherChapterController.java`), `/api/courses/teacher/{courseId}` (`TeacherLessonController.java`), and `/api/courses/teacher/{courseId}/media` (`TeacherMediaController.java`).
 
 | Method | Path | Auth Required | Request DTO / Query Params | Success Status & Response DTO | Frontend Consumed? |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | `GET` | `/api/courses/categories` | None (`permitAll`) | None | `200 OK` → `List<CategoryResponse>` (18 seeded categories) | Yes (`courseApi.listCategories`) |
-| `POST` | `/api/courses/teacher` | Bearer JWT (`TEACHER` or `ADMIN`) | `CourseRequest` (`courseName`, `description`, `price >= 0`, `categoryIds`, optional `thumbnail`) | `201 Created` → `CourseResponse` (`status: "DRAFT"`) | Yes (`courseApi.createTeacherCourse`) |
-| `GET` | `/api/courses/teacher` | Bearer JWT (`TEACHER` or `ADMIN`) | Query: `q`, `status`, `sort` (`updated_desc` \| `updated_asc` \| `name_asc`), `page` (0-based), `size` (1–50) | `200 OK` → `TeacherCoursePageResponse` (`items`, pagination, `summary`) | Yes (`courseApi.listTeacherCourses`) |
-| `GET` | `/api/courses/teacher/{courseId}` | Bearer JWT (`TEACHER` or `ADMIN`, owner only) | Path: `courseId` | `200 OK` → `CourseResponse` (includes `categories`, `thumbnail`, `latestReview`) | Yes (`courseApi.getTeacherCourse`) |
+| `POST` | `/api/courses/teacher` | Bearer JWT (`TEACHER` or `ADMIN`) | `CourseRequest` (`courseName`, `description`, `price >= 0`, `categoryIds`, optional `thumbnail`) | `201 Created` → `CourseResponse` (`status: "DRAFT"`, `lessonCount: 0`) | Yes (`courseApi.createTeacherCourse`) |
+| `GET` | `/api/courses/teacher` | Bearer JWT (`TEACHER` or `ADMIN`) | Query: `q`, `status`, `sort` (`updated_desc` \| `updated_asc` \| `name_asc`), `page` (0-based), `size` (1–50) | `200 OK` → `TeacherCoursePageResponse` (`items` with `lessonCount`, pagination, `summary`) | Yes (`courseApi.listTeacherCourses`) |
+| `GET` | `/api/courses/teacher/{courseId}` | Bearer JWT (`TEACHER` or `ADMIN`, owner only) | Path: `courseId` | `200 OK` → `CourseResponse` (includes `lessonCount`, `categories`, `thumbnail`, `latestReview`) | Yes (`courseApi.getTeacherCourse`) |
 | `PUT` | `/api/courses/teacher/{courseId}` | Bearer JWT (`TEACHER` or `ADMIN`, owner only; blocked while `PENDING`) | `CourseRequest` | `200 OK` → `CourseResponse` | Yes (`courseApi.updateTeacherCourse`) |
-| `DELETE` | `/api/courses/teacher/{courseId}` | Bearer JWT (`TEACHER` or `ADMIN`, owner only; `DRAFT` only) | Path: `courseId` | `204 No Content` | Yes (`courseApi.deleteTeacherCourse`) |
-| `POST` | `/api/courses/teacher/{courseId}/submit` | Bearer JWT (`TEACHER` or `ADMIN`, owner only; `DRAFT`/`REJECTED` only) | Path: `courseId` | `200 OK` → `CourseResponse` (`status: "PENDING"`, inserts `COURSE_REVIEW`) | Yes (`courseApi.submitTeacherCourse`) |
+| `DELETE` | `/api/courses/teacher/{courseId}` | Bearer JWT (`TEACHER` or `ADMIN`, owner only; `DRAFT` only) | Path: `courseId` | `204 No Content` (cascades `LESSON_RESOURCE → LESSON → CHAPTER → COURSE`) | Yes (`courseApi.deleteTeacherCourse`) |
+| `POST` | `/api/courses/teacher/{courseId}/submit` | Bearer JWT (`TEACHER` or `ADMIN`, owner only; `DRAFT`/`REJECTED` only; requires `lessonCount >= 2`) | Path: `courseId` | `200 OK` → `CourseResponse` (`status: "PENDING"`, inserts `COURSE_REVIEW`) | Yes (`courseApi.submitTeacherCourse`) |
 | `POST` | `/api/courses/teacher/{courseId}/hide` | Bearer JWT (`TEACHER` or `ADMIN`, owner only; `PUBLISHED` only) | Path: `courseId` | `200 OK` → `CourseResponse` (`status: "HIDDEN"`) | Yes (`courseApi.hideTeacherCourse`) |
 | `POST` | `/api/courses/teacher/{courseId}/unhide` | Bearer JWT (`TEACHER` or `ADMIN`, owner only; `HIDDEN` only) | Path: `courseId` | `200 OK` → `CourseResponse` (`status: "PUBLISHED"`) | Yes (`courseApi.unhideTeacherCourse`) |
+| `GET` | `/api/courses/teacher/{courseId}/chapters` | Bearer JWT (`TEACHER` or `ADMIN`, owner only) | Path: `courseId` | `200 OK` → `CourseChaptersResponse` (`stats` + ordered `chapters` → `lessons` → `resources`) | **No** (pending FE wiring) |
+| `POST` | `/api/courses/teacher/{courseId}/chapters` | Bearer JWT (`TEACHER` or `ADMIN`, owner only; blocked while `PENDING`) | `ChapterRequest` (`chapterName`) | `201 Created` → `ChapterResponse` | **No** (pending FE wiring) |
+| `PUT` | `/api/courses/teacher/{courseId}/chapters/{chapterId}` | Bearer JWT (`TEACHER` or `ADMIN`, owner only; blocked while `PENDING`) | `ChapterRequest` (`chapterName`) | `200 OK` → `ChapterResponse` | **No** (pending FE wiring) |
+| `DELETE` | `/api/courses/teacher/{courseId}/chapters/{chapterId}` | Bearer JWT (`TEACHER` or `ADMIN`, owner only; blocked while `PENDING`) | Path: `courseId`, `chapterId` | `204 No Content` | **No** (pending FE wiring) |
+| `PUT` | `/api/courses/teacher/{courseId}/chapters/reorder` | Bearer JWT (`TEACHER` or `ADMIN`, owner only; blocked while `PENDING`) | `ReorderChaptersRequest` (`orderedChapterIds`) | `200 OK` → `CourseChaptersResponse` | **No** (pending FE wiring) |
+| `GET` | `/api/courses/teacher/{courseId}/lessons/{lessonId}` | Bearer JWT (`TEACHER` or `ADMIN`, owner only) | Path: `courseId`, `lessonId` | `200 OK` → `LessonResponse` | **No** (pending FE wiring) |
+| `POST` | `/api/courses/teacher/{courseId}/chapters/{chapterId}/lessons` | Bearer JWT (`TEACHER` or `ADMIN`, owner only; blocked while `PENDING`) | `LessonRequest` (`lessonName`, `description`, `isPreview`, `resources`) | `201 Created` → `LessonResponse` | **No** (pending FE wiring) |
+| `PUT` | `/api/courses/teacher/{courseId}/lessons/{lessonId}` | Bearer JWT (`TEACHER` or `ADMIN`, owner only; blocked while `PENDING`) | `LessonRequest` (optional `chapterId` to move across chapters) | `200 OK` → `LessonResponse` | **No** (pending FE wiring) |
+| `POST` | `/api/courses/teacher/{courseId}/lessons/{lessonId}/duplicate` | Bearer JWT (`TEACHER` or `ADMIN`, owner only; blocked while `PENDING`) | Path: `courseId`, `lessonId` | `201 Created` → `LessonResponse` | **No** (pending FE wiring) |
+| `DELETE` | `/api/courses/teacher/{courseId}/lessons/{lessonId}` | Bearer JWT (`TEACHER` or `ADMIN`, owner only; blocked while `PENDING`) | Path: `courseId`, `lessonId` | `204 No Content` | **No** (pending FE wiring) |
+| `PUT` | `/api/courses/teacher/{courseId}/lessons/{lessonId}/reorder` | Bearer JWT (`TEACHER` or `ADMIN`, owner only; blocked while `PENDING`) | `ReorderLessonRequest` (`targetChapterId`, `targetIndex`) | `200 OK` → `LessonResponse` | **No** (pending FE wiring) |
+| `POST` | `/api/courses/teacher/{courseId}/media/upload-signature` | Bearer JWT (`TEACHER` or `ADMIN`, owner only; blocked while `PENDING`) | `CloudinaryUploadSignatureRequest` (`purpose`: `LESSON_VIDEO` \| `LESSON_DOCUMENT` \| `COURSE_THUMBNAIL`) | `200 OK` → `CloudinaryUploadSignatureResponse` (`cloudName`, `apiKey`, `timestamp`, `folder`, `resourceType`, `signature`, `uploadUrl`, `maxFileSizeBytes`) | **No** (pending FE wiring) |
 
 ---
 
@@ -193,16 +205,20 @@ Verified from `ApiError.java`, `AuthExceptionHandler.java`, `SecurityConfig.java
 | `400` | `INVALID_JSON` | `UsersExceptionHandler` / `CoursesExceptionHandler` | Malformed or missing JSON request body |
 | `400` | `INVALID_PARAMETER` | `CoursesExceptionHandler.handleTypeMismatch` | Invalid query/path enum or numeric parameter (e.g., invalid `status` or `courseId`) |
 | `400` | `INVALID_CATEGORY` | `CoursesExceptionHandler.handleInvalidCategory` | One or more `categoryIds` do not exist in `CATEGORY` |
+| `400` | `INVALID_LESSON_RESOURCE` | `CoursesExceptionHandler.handleInvalidLessonResource` | Invalid chapter reorder permutation, >1 `VIDEO` resource, `YOUTUBE` on `DOCUMENT`, or invalid `http(s)` resource URL |
 | `401` | `UNAUTHORIZED` | `SecurityConfig.unauthorized` | Missing, malformed, expired, bad signature, or wrong-issuer Bearer JWT |
 | `403` | `FORBIDDEN` | `SecurityConfig` accessDeniedHandler | Authenticated user lacks required role (e.g. `STUDENT` calling `/api/courses/teacher/**`) |
 | `403` | `ACCOUNT_BANNED` | `UsersExceptionHandler.handleUserBanned` | Banned user calling `/api/users/me/**` |
 | `404` | `USER_NOT_FOUND` | `UsersExceptionHandler.handleUserNotFound` | JWT `sub` missing/non-numeric or no matching `USER_ACCOUNT` row |
 | `404` | `COURSE_NOT_FOUND` | `CoursesExceptionHandler.handleNotFound` | Course does not exist or is not owned by the authenticated teacher |
+| `404` | `CHAPTER_NOT_FOUND` | `CoursesExceptionHandler.handleChapterNotFound` | Chapter does not exist or does not belong to `courseId` |
+| `404` | `LESSON_NOT_FOUND` | `CoursesExceptionHandler.handleLessonNotFound` | Lesson does not exist or does not belong to `courseId` |
 | `409` | `ALREADY_A_TEACHER` | `UsersExceptionHandler.handleAlreadyTeacher` | Non-student (`TEACHER` or `ADMIN`) attempting teacher registration |
-| `409` | `INVALID_COURSE_STATE` | `CoursesExceptionHandler.handleInvalidState` | Action disallowed in current course status (editing `PENDING`, deleting non-`DRAFT`, submitting without description/category or from invalid state, hiding non-`PUBLISHED`, unhiding non-`HIDDEN`) |
+| `409` | `INVALID_COURSE_STATE` | `CoursesExceptionHandler.handleInvalidState` | Action disallowed in current course status (editing courses/chapters/lessons or requesting Cloudinary upload while `PENDING`, deleting non-`DRAFT`, submitting without description/category or `< 2` lessons, hiding non-`PUBLISHED`, unhiding non-`HIDDEN`) |
 | `501` | `PAYMENT_SERVICE_NOT_AVAILABLE` | `UsersExceptionHandler.handlePaymentNotAvailable` | `coursehub.teacher.registration-fee > 0` configured before Payment Service integration |
+| `503` | `CLOUDINARY_NOT_CONFIGURED` | `CoursesExceptionHandler.handleCloudinaryNotConfigured` | `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, or `CLOUDINARY_API_SECRET` missing when calling `/media/upload-signature` |
 
 ### Missing / Unimplemented APIs Referenced by Frontend Placeholders
 - Password reset request & confirm endpoints (`ForgotPasswordDialog.vue` — not implemented).
 - Google OAuth login endpoint (`AuthView.vue` — not implemented).
-- Public student course catalog (`GET /api/courses`), admin course review (`approve`/`reject`), curriculum (`Content Service`), enrollment, payment, and quiz APIs — not implemented yet.
+- Public student course catalog (`GET /api/courses`), admin course review (`approve`/`reject`), enrollment, payment, and quiz APIs — not implemented yet.
