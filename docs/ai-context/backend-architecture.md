@@ -6,11 +6,11 @@
 
 | Module | Artifact | Default Port | Env Overrides | Status |
 | :--- | :--- | :--- | :--- | :--- |
-| `backend/db-migration` | `com.coursehub:db-migration` | N/A (CLI / Maven) | `SPRING_DATASOURCE_*` (via `backend/.env`) | **Implemented** (Flyway `12.4.0` Oracle migrations: `V1`, `V2`, `V3`, `migrate.ps1`) |
+| `backend/db-migration` | `com.coursehub:db-migration` | N/A (CLI / Maven) | `SPRING_DATASOURCE_*` (via `backend/.env`) | **Implemented** (Flyway `12.4.0` Oracle migrations: `V1`–`V4`, `migrate.ps1`) |
 | `backend/api-gateway` | `com.coursehub:api-gateway` | `8000` | `GATEWAY_PORT`, `AUTH_PORT`, `USERS_PORT`, `COURSES_PORT`, `AUTH_SERVICE_URL`, `USERS_SERVICE_URL`, `COURSES_SERVICE_URL` | **Implemented** (routing, CORS, Swagger UI) |
 | `backend/auth` | `com.coursehub:auth` | `8081` | `AUTH_PORT`, `SPRING_DATASOURCE_*` (via `../.env`) | **Implemented (Oracle JPA + JWKS + role claim)** |
 | `backend/users` | `com.coursehub:users` | `8082` | `USERS_PORT`, `AUTH_SERVICE_URL`, `AUTH_PORT`, `TEACHER_REGISTRATION_FEE`, `SPRING_DATASOURCE_*` (via `../.env`) | **Implemented (Oracle JPA + JWKS Resource Server)** |
-| `backend/courses` | `com.coursehub:courses` | `8083` | `COURSES_PORT`, `AUTH_SERVICE_URL`, `AUTH_PORT`, `SPRING_DATASOURCE_*` (via `../.env`) | **Implemented (Oracle JPA + JWKS Resource Server + RBAC)** |
+| `backend/courses` | `com.coursehub:courses` | `8083` | `COURSES_PORT`, `AUTH_SERVICE_URL`, `AUTH_PORT`, `CLOUDINARY_*`, `SPRING_DATASOURCE_*` (via `../.env`) | **Implemented (Oracle JPA + JWKS Resource Server + RBAC + Chapters/Lessons/Cloudinary)** |
 
 ---
 
@@ -119,16 +119,25 @@
 
 ---
 
-### 2.4 `backend/courses` (Implemented — Oracle JPA + JWKS Resource Server + RBAC)
+### 2.4 `backend/courses` (Implemented — Oracle JPA + JWKS Resource Server + RBAC + Chapters/Lessons/Cloudinary)
 - **Package root**: `com.coursehub.courses`
 - **Package Structure & Responsibilities**:
-  - `(root)` `CoursesApplication.java`: `@SpringBootApplication`, `@OpenAPIDefinition(servers = @Server(url = "/"))`, `@SecurityScheme(name = "bearerAuth", ...)`.
-  - `config`: `JwtConfig.java` (JWKS `JwtDecoder` + `role` → `ROLE_*` converter), `SecurityConfig.java` (`permitAll` on `GET /api/courses/v3/api-docs`, `GET /actuator/health`, `GET /api/courses/categories`; `.hasAnyRole("TEACHER", "ADMIN")` on `/api/courses/teacher/**`).
-  - `controller`: `CategoryController.java` (`GET /api/courses/categories`), `TeacherCourseController.java` (`/api/courses/teacher`, `@SecurityRequirement(name = "bearerAuth")`): `POST`, `GET` (list with `q`, `status`, `sort`, `page`, `size` + `summary`), `GET /{courseId}`, `PUT /{courseId}`, `DELETE /{courseId}`, `POST /{courseId}/submit`, `POST /{courseId}/hide`, `POST /{courseId}/unhide`.
-  - `service`: `CategoryService.java`, `TeacherCourseService.java` — enforces strict ownership (`findByIdAndTeacherId` → `404 COURSE_NOT_FOUND` on foreign courses), validates & deduplicates `categoryIds`, uses `JpaSpecificationExecutor` + batch `IN (...)` mapping (no N+1) + `GROUP BY` projection for summary, flushes `deleteByCourseId` before re-inserting `COURSE_CATEGORY` on `PUT`, deletes child records in FK order on `DRAFT`-only `DELETE`, and enforces the `COURSE.STATUS` state machine (`DRAFT`/`REJECTED` → `PENDING` + `COURSE_REVIEW` insert on `/submit`; `PUBLISHED` ↔ `HIDDEN` on `/hide`/`/unhide`).
-  - `model` / `repository`: `Category`, `Course` (`@Lob` description), `CourseThumbnail` (shared PK `COURSE_ID`), `CourseCategory`, `CourseReview`, plus 5 Spring Data repositories.
-  - `dto` / `exception`: `CategoryResponse`, `CourseRequest`, `CourseResponse`, `ThumbnailRequest`, `ThumbnailResponse`, `CourseReviewResponse`, `TeacherCourseSummaryResponse`, `TeacherCoursePageResponse`, `ApiError`, `CoursesExceptionHandler`.
-- **Tests**: `CoursesApplicationTests.java` + `TeacherCourseTests.java` (6 tests total verifying public categories, `401`/`403` RBAC, CRUD/search/filter/sort/pagination/summary/IDOR isolation, validation & invalid category `400`, and full `DRAFT` → `PENDING` → `REJECTED` → `PENDING` → `PUBLISHED` → `HIDDEN` → `PUBLISHED` lifecycle).
+  - `(root)` `CoursesApplication.java`: `@SpringBootApplication`, `@EnableConfigurationProperties(CloudinaryProperties.class)`, `@OpenAPIDefinition(servers = @Server(url = "/"))`, `@SecurityScheme(name = "bearerAuth", ...)`.
+  - `config`: `JwtConfig.java` (JWKS `JwtDecoder` + `role` → `ROLE_*` converter), `SecurityConfig.java` (`permitAll` on `GET /api/courses/v3/api-docs`, `GET /actuator/health`, `GET /api/courses/categories`; `.hasAnyRole("TEACHER", "ADMIN")` on `/api/courses/teacher/**`), `CloudinaryProperties.java` (`coursehub.cloudinary.*`).
+  - `controller`:
+    - `CategoryController.java` (`GET /api/courses/categories`)
+    - `TeacherCourseController.java` (`/api/courses/teacher`, `@SecurityRequirement(name = "bearerAuth")`): `POST`, `GET` (list with `q`, `status`, `sort`, `page`, `size` + `summary`), `GET /{courseId}`, `PUT /{courseId}`, `DELETE /{courseId}`, `POST /{courseId}/submit`, `POST /{courseId}/hide`, `POST /{courseId}/unhide`.
+    - `TeacherChapterController.java` (`/api/courses/teacher/{courseId}/chapters`): `GET`, `POST`, `PUT /{chapterId}`, `DELETE /{chapterId}`, `PUT /reorder`.
+    - `TeacherLessonController.java` (`/api/courses/teacher/{courseId}`): `GET /lessons/{lessonId}`, `POST /chapters/{chapterId}/lessons`, `PUT /lessons/{lessonId}`, `POST /lessons/{lessonId}/duplicate`, `DELETE /lessons/{lessonId}`, `PUT /lessons/{lessonId}/reorder`.
+    - `TeacherMediaController.java` (`/api/courses/teacher/{courseId}/media`): `POST /upload-signature` (Cloudinary Signed Direct Upload).
+  - `service`:
+    - `CategoryService.java`, `TeacherCourseService.java` — enforces strict ownership (`findByIdAndTeacherId` → `404 COURSE_NOT_FOUND` on foreign courses), validates & deduplicates `categoryIds`, uses `JpaSpecificationExecutor` + batch `IN (...)` mapping (no N+1) + `GROUP BY` projections for summary & `lessonCount`, flushes `deleteByCourseId` before re-inserting `COURSE_CATEGORY` on `PUT`, deletes child `LESSON_RESOURCE → LESSON → CHAPTER → COURSE_CATEGORY/COURSE_REVIEW/COURSE_THUMBNAIL` in FK order on `DRAFT`-only `DELETE`, and enforces the `COURSE.STATUS` state machine (`DRAFT`/`REJECTED` → `PENDING` + `COURSE_REVIEW` insert on `/submit`, requiring `lessonCount >= 2`; `PUBLISHED` ↔ `HIDDEN` on `/hide`/`/unhide`).
+    - `TeacherChapterService.java` — batch-loads `CHAPTER → LESSON → LESSON_RESOURCE` in ≤ 3 queries (zero N+1) with stats, enforces `PENDING` read-only lock, full permutation validation on `reorder`, and contiguous `displayOrder` normalization on delete.
+    - `TeacherLessonService.java` — CRUD, cross-chapter move & reorder, duplicate (cloning resources & inserting immediately after source), resource validation (≤ 1 `VIDEO` per lesson, `YOUTUBE` only for `VIDEO`, valid `http(s)` URLs), and best-effort Cloudinary cleanup when an unreferenced `CLOUDINARY` asset is removed/replaced.
+    - `CloudinaryMediaService.java` — generates Cloudinary SHA-1 upload signatures (`video`/`raw`/`image` folders scoped by `courseId`) using JDK `MessageDigest` + `HexFormat` without exposing `CLOUDINARY_API_SECRET`, plus best-effort `/destroy` via `RestClient`.
+  - `model` / `repository`: `Category`, `Course` (`@Lob` description), `CourseThumbnail` (shared PK `COURSE_ID`), `CourseCategory`, `CourseReview`, `Chapter`, `Lesson` (`NumericBooleanConverter` for Oracle `NUMBER(1)` `IS_PREVIEW`), `LessonResource`, plus 8 Spring Data repositories.
+  - `dto` / `exception`: Course, Chapter, Lesson, LessonResource, Reorder, Cloudinary signature records, `ApiError`, `CoursesExceptionHandler` (`COURSE_NOT_FOUND`, `CHAPTER_NOT_FOUND`, `LESSON_NOT_FOUND`, `INVALID_CATEGORY`, `INVALID_LESSON_RESOURCE`, `INVALID_COURSE_STATE`, `CLOUDINARY_NOT_CONFIGURED`).
+- **Tests**: `CoursesApplicationTests.java` + `TeacherCourseTests.java` + `TeacherChapterLessonTests.java` + `CloudinaryMediaServiceTests.java` (11 tests total verifying public categories, `401`/`403` RBAC, CRUD/search/filter/sort/pagination/summary/IDOR isolation, `>= 2` lessons submit guard, Chapter/Lesson CRUD + duplicate + intra/cross-chapter reorder + draft cascade delete, `PENDING` write lock, resource validation, and deterministic Cloudinary SHA-1 signature & `503` unconfigured handling).
 
 ---
 
@@ -139,6 +148,7 @@
   - `V1__init_coursehub_schema.sql`: Initial Oracle migration creating 24 tables, PK/FK/UNIQUE/CHECK constraints, 25 FK indexes, and column comments.
   - `V2__add_auth_refresh_token_and_update_user_account.sql`: V2 migration adding `PHONE`, `AVATAR_URL`, and `ROLE` (`STUDENT`, `TEACHER`, `ADMIN`) to `USER_ACCOUNT` and creating `AUTH_REFRESH_TOKEN`.
   - `V3__add_teacher_registration_and_seed_categories.sql`: V3 migration creating `TEACHER_REGISTRATION` (with `IX_TEACHER_REG_USER_ID`, fee/payment/status constraints) and seeding 18 K-12 & professional categories into `CATEGORY`.
+  - `V4__enrich_chapter_and_lesson_columns.sql`: V4 migration adding `DISPLAY_ORDER`, `CREATED_AT`, `UPDATED_AT` to `CHAPTER` and `DESCRIPTION` (`VARCHAR2(2000 CHAR)`), `IS_PREVIEW` (`NUMBER(1)`), `CREATED_AT`, `UPDATED_AT` to `LESSON`.
   - `migrate.ps1`: PowerShell helper supporting `migrate`, `info`, `validate`, `repair`, `baseline`; loads `backend/.env` (see `backend/.env.example`) and resolves Maven automatically from `PATH` or `~/.m2/wrapper/dists`.
 
 ---
@@ -160,5 +170,5 @@ Detailed usage instructions live in `backend/ENVIRONMENT_GUIDE.md`. Two compleme
   - `runtime` (`eclipse-temurin:21-jre-alpine`) runs `/app/app.jar` under a non-root `appuser` and provides `wget` for container `HEALTHCHECK` probes.
   - `db-migrate` (`maven:3.9-eclipse-temurin-21`) pre-resolves Flyway `12.4.0` + `ojdbc11` plugins at build time and executes one-shot `flyway:migrate` at startup.
 - **Build Context Security** (`backend/.dockerignore`): Excludes `.env`, `.env.*`, `**/target/`, `.run/`, local scripts, and IDE folders from Docker build contexts.
-- **Default Stack (`backend/compose.yml`, project `coursehub-backend`)**: Connects to the host's local Oracle Database via `DOCKER_DATASOURCE_URL` (default `jdbc:oracle:thin:@//host.docker.internal:1521/FREEPDB1`, `extra_hosts: host.docker.internal:host-gateway`) using required credentials from `backend/.env`. Passes `AUTH_SERVICE_URL: http://auth:8081` to `users` and `courses` (plus `TEACHER_REGISTRATION_FEE` to `users`) for container-to-container JWKS fetching. Enforces startup ordering: `db-migrate` (`service_completed_successfully`) → `auth`, `users`, `courses` (`service_healthy`) → `api-gateway` (routes via Docker DNS `http://auth:8081`, `http://users:8082`, `http://courses:8083`).
+- **Default Stack (`backend/compose.yml`, project `coursehub-backend`)**: Connects to the host's local Oracle Database via `DOCKER_DATASOURCE_URL` (default `jdbc:oracle:thin:@//host.docker.internal:1521/FREEPDB1`, `extra_hosts: host.docker.internal:host-gateway`) using required credentials from `backend/.env`. Passes `AUTH_SERVICE_URL: http://auth:8081` to `users` and `courses` (plus `TEACHER_REGISTRATION_FEE` to `users` and `CLOUDINARY_*` to `courses`) for container-to-container JWKS fetching and media signing. Enforces startup ordering: `db-migrate` (`service_completed_successfully`) → `auth`, `users`, `courses` (`service_healthy`) → `api-gateway` (routes via Docker DNS `http://auth:8081`, `http://users:8082`, `http://courses:8083`).
 - **Containerized Oracle Overlay (`backend/compose.oracle.yml`)**: Adds `oracle` (`gvenzl/oracle-free:23-slim`, `ORACLE_RANDOM_PASSWORD=true`, `APP_USER`/`APP_USER_PASSWORD` from `backend/.env`, host port `${ORACLE_DOCKER_PORT:-1522}:1521`, named volume `oracle_data`, `healthcheck.sh`), overrides `SPRING_DATASOURCE_URL` to `jdbc:oracle:thin:@//oracle:1521/FREEPDB1` for `db-migrate` and all DB services, and gates `db-migrate` on `oracle` `service_healthy`.

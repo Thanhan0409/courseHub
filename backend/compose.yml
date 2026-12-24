@@ -79,6 +79,10 @@ services:
       <<: *oracle-env
       COURSES_PORT: "8083"
       AUTH_SERVICE_URL: http://auth:8081
+      CLOUDINARY_CLOUD_NAME: ${CLOUDINARY_CLOUD_NAME:-}
+      CLOUDINARY_API_KEY: ${CLOUDINARY_API_KEY:-}
+      CLOUDINARY_API_SECRET: ${CLOUDINARY_API_SECRET:-}
+      CLOUDINARY_BASE_FOLDER: ${CLOUDINARY_BASE_FOLDER:-coursehub}
     ports:
       - "${COURSES_PORT:-8083}:8083"
     <<: *host-gateway
