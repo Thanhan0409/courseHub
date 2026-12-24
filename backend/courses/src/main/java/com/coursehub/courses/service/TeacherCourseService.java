@@ -12,15 +12,21 @@ import com.coursehub.courses.exception.CourseNotFoundException;
 import com.coursehub.courses.exception.InvalidCategoryException;
 import com.coursehub.courses.exception.InvalidCourseStateException;
 import com.coursehub.courses.model.Category;
+import com.coursehub.courses.model.Chapter;
 import com.coursehub.courses.model.Course;
 import com.coursehub.courses.model.CourseCategory;
 import com.coursehub.courses.model.CourseReview;
 import com.coursehub.courses.model.CourseThumbnail;
+import com.coursehub.courses.model.Lesson;
+import com.coursehub.courses.model.LessonResource;
 import com.coursehub.courses.repository.CategoryRepository;
+import com.coursehub.courses.repository.ChapterRepository;
 import com.coursehub.courses.repository.CourseCategoryRepository;
 import com.coursehub.courses.repository.CourseRepository;
 import com.coursehub.courses.repository.CourseReviewRepository;
 import com.coursehub.courses.repository.CourseThumbnailRepository;
+import com.coursehub.courses.repository.LessonRepository;
+import com.coursehub.courses.repository.LessonResourceRepository;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -41,11 +47,17 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 public class TeacherCourseService {
 
+    public static final long MIN_LESSONS_FOR_REVIEW = 2L;
+
     private final CourseRepository courseRepository;
     private final CategoryRepository categoryRepository;
     private final CourseCategoryRepository courseCategoryRepository;
     private final CourseThumbnailRepository courseThumbnailRepository;
     private final CourseReviewRepository courseReviewRepository;
+    private final ChapterRepository chapterRepository;
+    private final LessonRepository lessonRepository;
+    private final LessonResourceRepository lessonResourceRepository;
+    private final CloudinaryMediaService cloudinaryMediaService;
     private final Clock clock;
 
     public TeacherCourseService(
@@ -54,12 +66,20 @@ public class TeacherCourseService {
             CourseCategoryRepository courseCategoryRepository,
             CourseThumbnailRepository courseThumbnailRepository,
             CourseReviewRepository courseReviewRepository,
+            ChapterRepository chapterRepository,
+            LessonRepository lessonRepository,
+            LessonResourceRepository lessonResourceRepository,
+            CloudinaryMediaService cloudinaryMediaService,
             Clock clock) {
         this.courseRepository = courseRepository;
         this.categoryRepository = categoryRepository;
         this.courseCategoryRepository = courseCategoryRepository;
         this.courseThumbnailRepository = courseThumbnailRepository;
         this.courseReviewRepository = courseReviewRepository;
+        this.chapterRepository = chapterRepository;
+        this.lessonRepository = lessonRepository;
+        this.lessonResourceRepository = lessonResourceRepository;
+        this.cloudinaryMediaService = cloudinaryMediaService;
         this.clock = clock;
     }
 
@@ -82,7 +102,7 @@ public class TeacherCourseService {
         courseCategoryRepository.saveAll(links);
 
         CourseThumbnail thumbnail = saveOrDeleteThumbnail(saved.getId(), request.thumbnail());
-        return toCourseResponse(saved, categories, thumbnail, null);
+        return toCourseResponse(saved, 0L, categories, thumbnail, null);
     }
 
     @Transactional(readOnly = true)
@@ -152,8 +172,9 @@ public class TeacherCourseService {
         CourseReview latestReview = courseReviewRepository
                 .findTopByCourseIdOrderBySubmittedAtDescIdDesc(courseId)
                 .orElse(null);
+        long lessonCount = lessonRepository.countByCourseId(courseId);
 
-        return toCourseResponse(course, categories, thumbnail, latestReview);
+        return toCourseResponse(course, lessonCount, categories, thumbnail, latestReview);
     }
 
     @Transactional
@@ -165,7 +186,24 @@ public class TeacherCourseService {
             throw new InvalidCourseStateException("Only DRAFT courses can be deleted");
         }
 
-        // Xóa bảng con trước vì khóa ngoại trên Oracle không bật ON DELETE CASCADE
+        // Xóa bảng con (LessonResource -> Lesson -> Chapter -> Category/Review/Thumbnail) trước vì Oracle FK không bật ON DELETE CASCADE
+        List<Chapter> chapters = chapterRepository.findByCourseIdOrderByDisplayOrderAscIdAsc(courseId);
+        List<Long> chapterIds = chapters.stream().map(Chapter::getId).toList();
+        List<LessonResource> removedResources = List.of();
+        if (!chapterIds.isEmpty()) {
+            List<Lesson> lessons = lessonRepository.findByChapterIdInOrderByDisplayOrderAscIdAsc(chapterIds);
+            List<Long> lessonIds = lessons.stream().map(Lesson::getId).toList();
+            if (!lessonIds.isEmpty()) {
+                removedResources = lessonResourceRepository.findByLessonIdInOrderByIdAsc(lessonIds);
+                lessonResourceRepository.deleteByLessonIdIn(lessonIds);
+                lessonResourceRepository.flush();
+                lessonRepository.deleteByChapterIdIn(chapterIds);
+                lessonRepository.flush();
+            }
+            chapterRepository.deleteByCourseId(courseId);
+            chapterRepository.flush();
+        }
+
         courseCategoryRepository.deleteByCourseId(courseId);
         courseReviewRepository.deleteByCourseId(courseId);
         if (courseThumbnailRepository.existsById(courseId)) {
@@ -173,6 +211,14 @@ public class TeacherCourseService {
         }
         courseCategoryRepository.flush();
         courseRepository.delete(course);
+
+        for (LessonResource resource : removedResources) {
+            if (resource.getProvider() == LessonResource.Provider.CLOUDINARY
+                    && resource.getProviderPublicId() != null
+                    && !lessonResourceRepository.existsByProviderPublicId(resource.getProviderPublicId())) {
+                cloudinaryMediaService.destroyResourceBestEffort(resource);
+            }
+        }
     }
 
     @Transactional
@@ -188,6 +234,11 @@ public class TeacherCourseService {
         }
         if (courseCategoryRepository.findByCourseId(courseId).isEmpty()) {
             throw new InvalidCourseStateException("Course must have at least one category before submitting for review");
+        }
+        long lessonCount = lessonRepository.countByCourseId(courseId);
+        if (lessonCount < MIN_LESSONS_FOR_REVIEW) {
+            throw new InvalidCourseStateException(
+                    "Course must have at least " + MIN_LESSONS_FOR_REVIEW + " lessons before submitting for review");
         }
 
         Instant now = clock.instant();
@@ -252,7 +303,8 @@ public class TeacherCourseService {
         CourseReview latestReview = courseReviewRepository
                 .findTopByCourseIdOrderBySubmittedAtDescIdDesc(course.getId())
                 .orElse(null);
-        return toCourseResponse(course, categories, thumbnail, latestReview);
+        long lessonCount = lessonRepository.countByCourseId(course.getId());
+        return toCourseResponse(course, lessonCount, categories, thumbnail, latestReview);
     }
 
     private List<Category> resolveValidCategories(List<Long> rawCategoryIds) {
@@ -324,6 +376,11 @@ public class TeacherCourseService {
             latestReviewsByCourse.putIfAbsent(review.getCourseId(), review);
         }
 
+        Map<Long, Long> lessonCountByCourse = new HashMap<>();
+        for (LessonRepository.CourseLessonCount row : lessonRepository.countByCourseIdIn(courseIds)) {
+            lessonCountByCourse.put(row.getCourseId(), row.getTotal());
+        }
+
         return courses.stream().map(course -> {
             List<Category> courseCategories = categoryIdsByCourse.getOrDefault(course.getId(), List.of())
                     .stream()
@@ -332,6 +389,7 @@ public class TeacherCourseService {
                     .toList();
             return toCourseResponse(
                     course,
+                    lessonCountByCourse.getOrDefault(course.getId(), 0L),
                     courseCategories,
                     thumbnailsByCourse.get(course.getId()),
                     latestReviewsByCourse.get(course.getId()));
@@ -355,6 +413,7 @@ public class TeacherCourseService {
 
     private CourseResponse toCourseResponse(
             Course course,
+            long lessonCount,
             List<Category> categories,
             CourseThumbnail thumbnail,
             CourseReview latestReview) {
@@ -386,6 +445,7 @@ public class TeacherCourseService {
                 course.getTeacherId(),
                 course.getCreatedDate(),
                 course.getUpdatedDate(),
+                lessonCount,
                 categoryDtos,
                 thumbnailDto,
                 reviewDto);

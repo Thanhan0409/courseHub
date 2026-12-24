@@ -98,6 +98,14 @@ class TeacherCourseTests {
             List<Long> courseIds = jdbcTemplate.queryForList(
                     "SELECT COURSE_ID FROM COURSE WHERE TEACHER_ID = ?", Long.class, userId);
             for (Long courseId : courseIds) {
+                jdbcTemplate.update(
+                        "DELETE FROM LESSON_RESOURCE WHERE LESSON_ID IN ("
+                                + "SELECT l.LESSON_ID FROM LESSON l JOIN CHAPTER c ON l.CHAPTER_ID = c.CHAPTER_ID WHERE c.COURSE_ID = ?)",
+                        courseId);
+                jdbcTemplate.update(
+                        "DELETE FROM LESSON WHERE CHAPTER_ID IN (SELECT CHAPTER_ID FROM CHAPTER WHERE COURSE_ID = ?)",
+                        courseId);
+                jdbcTemplate.update("DELETE FROM CHAPTER WHERE COURSE_ID = ?", courseId);
                 jdbcTemplate.update("DELETE FROM COURSE_CATEGORY WHERE COURSE_ID = ?", courseId);
                 jdbcTemplate.update("DELETE FROM COURSE_REVIEW WHERE COURSE_ID = ?", courseId);
                 jdbcTemplate.update("DELETE FROM COURSE_THUMBNAIL WHERE COURSE_ID = ?", courseId);
@@ -243,14 +251,31 @@ class TeacherCourseTests {
         assertEquals(409, submitWithoutDesc.statusCode(), submitWithoutDesc.body());
         assertEquals("INVALID_COURSE_STATE", json(submitWithoutDesc).path("code").asText());
 
-        // 2. Bổ sung description rồi submit -> PENDING + có COURSE_REVIEW
+        // 2. Bổ sung description nhưng chưa đủ 2 bài học -> vẫn phải bị chặn 409
         assertEquals(200, send("PUT", "/teacher/" + courseId, token, coursePayload(
                 "Luyện Thi Hóa Học 12", "Đầy đủ vô cơ và hữu cơ.", 299000L, List.of(catId), null)).statusCode());
+        var submitWithZeroLessons = send("POST", "/teacher/" + courseId + "/submit", token, null);
+        assertEquals(409, submitWithZeroLessons.statusCode(), submitWithZeroLessons.body());
+        assertEquals("INVALID_COURSE_STATE", json(submitWithZeroLessons).path("code").asText());
+
+        // Tạo 1 chương + 1 bài học -> vẫn chưa đủ 2 bài học -> bị chặn 409
+        var chRes = send("POST", "/teacher/" + courseId + "/chapters", token, Map.of("chapterName", "Chương 1: Đại cương"));
+        assertEquals(201, chRes.statusCode(), chRes.body());
+        long chapterId = json(chRes).path("id").asLong();
+
+        assertEquals(201, send("POST", "/teacher/" + courseId + "/chapters/" + chapterId + "/lessons", token,
+                Map.of("lessonName", "Bài 1: Mở đầu", "description", "Giới thiệu", "isPreview", true)).statusCode());
+        assertEquals(409, send("POST", "/teacher/" + courseId + "/submit", token, null).statusCode());
+
+        // Tạo bài học thứ 2 -> đủ 2 bài học -> submit thành công PENDING + có COURSE_REVIEW
+        assertEquals(201, send("POST", "/teacher/" + courseId + "/chapters/" + chapterId + "/lessons", token,
+                Map.of("lessonName", "Bài 2: Bài tập trọng tâm", "description", "Luyện tập", "isPreview", false)).statusCode());
 
         var submitted = send("POST", "/teacher/" + courseId + "/submit", token, null);
         assertEquals(200, submitted.statusCode(), submitted.body());
         var submittedBody = json(submitted);
         assertEquals("PENDING", submittedBody.path("status").asText());
+        assertEquals(2L, submittedBody.path("lessonCount").asLong());
         assertEquals("PENDING", submittedBody.path("latestReview").path("reviewStatus").asText());
 
         // 3. Đang PENDING: không cho sửa, xóa, gửi lại hay ẩn

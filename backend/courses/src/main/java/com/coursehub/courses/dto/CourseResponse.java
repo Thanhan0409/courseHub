@@ -12,6 +12,7 @@ public record CourseResponse(
         Long teacherId,
         Instant createdDate,
         Instant updatedDate,
+        long lessonCount,
         List<CategoryResponse> categories,
         ThumbnailResponse thumbnail,
         CourseReviewResponse latestReview) {
