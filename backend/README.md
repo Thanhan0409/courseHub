@@ -1,6 +1,6 @@
 # CourseHub Backend
 
-The CourseHub backend is built with **Java 21**, **Spring Boot 4.1.2**, **Spring Cloud Gateway (WebMVC)**, **Oracle Database**, and **Flyway**, organized as a multi-module Maven microservices architecture.
+The CourseHub backend is built with **Java 21**, **Spring Boot 4.1.2**, **Spring Cloud Gateway (WebMVC)**, **Oracle Database (1:1 Schema-per-Service)**, **Autonomous Per-Service Flyway**, and **RabbitMQ**, organized as a multi-module Maven microservices architecture.
 
 ---
 
@@ -35,19 +35,25 @@ The CourseHub backend is built with **Java 21**, **Spring Boot 4.1.2**, **Spring
 
 ---
 
-## 3. Oracle Database & Flyway Migrations
+## 3. Oracle Database (Schema-per-Service), Flyway & RabbitMQ
 
-Schema evolution is managed centrally in `backend/db-migration/` using **Flyway 12.4.0** (`flyway-maven-plugin` + `flyway-database-oracle`) and Oracle JDBC `ojdbc11`:
+CourseHub uses **1 Microservice = 1 Isolated Oracle Schema** on a single Oracle Database Server (`FREEPDB1`), plus **RabbitMQ** for inter-service communication (`auth` ↔ `users`):
 
-- **Schema**: `V1__init_coursehub_schema.sql` provisions the 24-table CourseHub relational schema (compatible with Oracle `19c`, `21c XE`, and `23ai`), aligned with `docs/database/coursehub.dbml`.
-- **Safe Schema Governance**: All JPA services configure `spring.jpa.hibernate.ddl-auto=none` and `spring.jpa.open-in-view=false` so Hibernate never mutates tables automatically.
-- **Migration Policy**: Never edit an already-applied versioned SQL file. Always add new versioned migrations (`V2__...sql`, `V3__...sql`) under `backend/db-migration/src/main/resources/db/migration/`.
+- **One-Time DBA Bootstrap (`backend/db-bootstrap/`)**: Creates least-privilege Oracle users (`CH_AUTH`, `CH_USERS`, `CH_COURSES`) with no cross-schema privileges (auto-executed in Docker via `compose.oracle.yml`; generated for local Oracle via `.\db-bootstrap\bootstrap-local.ps1`). Optional `02-migrate-legacy-data.sql` migrates existing dev data from the old `COURSEHUB` schema.
+- **Autonomous Per-Service Flyway (`12.4.0`)**: Each DB-backed microservice owns its own `src/main/resources/db/migration/` scripts (`V1__init_<service>_schema.sql`) and runs Flyway automatically on startup (also controllable via CLI).
+- **Per-Service ERD Diagrams**: Split 1:1 under `docs/database/` (`auth.dbml`, `users.dbml`, `courses.dbml`, plus planned `enrollments.dbml`, `payments.dbml`, `quizzes.dbml`).
+- **RabbitMQ Messaging**:
+  - Async Topic Exchange `coursehub.events` (`auth.user.registered` → `users.auth-user-registered.queue` + DLQ `users.auth-user-registered.dlq`).
+  - AMQP RPC Exchange `coursehub.rpc` (`auth.user.get` & `auth.user.promote-teacher`).
+  - Management UI: `http://localhost:15672` (when running via Docker Compose).
+- **Safe Schema Governance**: All JPA services configure `spring.jpa.hibernate.ddl-auto=none` and `spring.jpa.open-in-view=false`. Never edit already-applied versioned SQL files.
 
 ```powershell
 # Run from backend/
-.\db-migration\migrate.ps1 info      # Check migration status
-.\db-migration\migrate.ps1 migrate   # Apply pending migrations
-.\db-migration\migrate.ps1 validate  # Verify applied checksums
+.\db-bootstrap\bootstrap-local.ps1   # Generate local DBA SQL once (run as SYSTEM on FREEPDB1)
+.\dev.ps1 migrate-info               # Check Flyway status across CH_AUTH, CH_USERS, CH_COURSES
+.\dev.ps1 migrate                    # Apply pending migrations (supports -Only auth,users,courses)
+.\dev.ps1 migrate-validate           # Validate applied migration checksums
 ```
 
 ---

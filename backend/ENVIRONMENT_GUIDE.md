@@ -1,9 +1,9 @@
 # CourseHub Backend Environment & Startup Guide (`ENVIRONMENT_GUIDE.md`)
 
-This guide explains the **two standard ways to run the CourseHub backend microservices stack** (`api-gateway`, `auth`, `users`, `courses`, and Flyway `db-migration`):
+This guide explains the **two standard ways to run the CourseHub backend microservices stack** (`api-gateway`, `auth`, `users`, `courses`, plus **RabbitMQ** and isolated **1:1 Oracle Schemas** `CH_AUTH`, `CH_USERS`, `CH_COURSES`):
 
-1. **Option 1 — Local JVM Runner (`backend/dev.ps1`)**: Runs packaged Spring Boot JARs directly on your local Windows JVM — **low RAM overhead, fast startup**, ideal for daily development and IDE debugging.
-2. **Option 2 — Docker Compose (`backend/compose.yml` & `backend/compose.oracle.yml`)**: Runs the full containerized stack with **automatic Flyway migrations (`db-migrate`)** — supports both a **host local Oracle Database** and a **containerized Oracle Free 23 database** for fresh machines.
+1. **Option 1 — Local JVM Runner (`backend/dev.ps1`)**: Runs packaged Spring Boot JARs directly on your local Windows JVM (with local Oracle + RabbitMQ container) — **low RAM overhead, fast startup**, ideal for daily development and IDE debugging.
+2. **Option 2 — Docker Compose (`backend/compose.yml` & `backend/compose.oracle.yml`)**: Runs the full containerized stack including **RabbitMQ**, **autonomous per-service Flyway migrations**, and optional **containerized Oracle Free 23** with automatic `db-bootstrap` schema provisioning.
 
 ---
 
@@ -27,17 +27,32 @@ cd backend
 Copy-Item .env.example .env
 ```
 
-Fill in your Oracle Database connection values in `backend/.env`:
+Fill in your Oracle schema & RabbitMQ connection values in `backend/.env`:
 
 ```properties
-SPRING_DATASOURCE_URL=jdbc:oracle:thin:@//localhost:1521/FREEPDB1
-SPRING_DATASOURCE_USERNAME=COURSEHUB
-SPRING_DATASOURCE_PASSWORD=<your_oracle_password>
+ORACLE_DATASOURCE_URL=jdbc:oracle:thin:@//localhost:1521/FREEPDB1
+
+AUTH_DB_USERNAME=CH_AUTH
+AUTH_DB_PASSWORD=<your_auth_schema_password>
+
+USERS_DB_USERNAME=CH_USERS
+USERS_DB_PASSWORD=<your_users_schema_password>
+
+COURSES_DB_USERNAME=CH_COURSES
+COURSES_DB_PASSWORD=<your_courses_schema_password>
+
+RABBITMQ_HOST=localhost
+RABBITMQ_PORT=5672
+RABBITMQ_USERNAME=coursehub
+RABBITMQ_PASSWORD=coursehub_dev_pass
 ```
 
+> **One-time Local Oracle Schema Bootstrap**: Before starting local services the first time, run `.\db-bootstrap\bootstrap-local.ps1` and execute the generated `backend/.run/bootstrap-schemas.generated.sql` once as `SYSTEM`/`SYSDBA` on `FREEPDB1` (see `backend/db-bootstrap/README.md`). When running with `.\dev.ps1`, start RabbitMQ via `docker compose up -d rabbitmq`.
+
 > **Optional environment variables** (do not add them to `.env` unless you want to override defaults):
-> - `DOCKER_DATASOURCE_URL`: defaults to `jdbc:oracle:thin:@//host.docker.internal:1521/FREEPDB1` (used by `compose.yml` to reach local Oracle on the host).
+> - `DOCKER_ORACLE_DATASOURCE_URL`: defaults to `jdbc:oracle:thin:@//host.docker.internal:1521/FREEPDB1` (used by `compose.yml` to reach local Oracle on the host).
 > - `ORACLE_DOCKER_PORT`: defaults to `1522` (host port mapped to container port `1521` in `compose.oracle.yml`, avoiding conflicts with local port `1521`).
+> - `RABBITMQ_MANAGEMENT_PORT`: defaults to `15672` (RabbitMQ Dashboard at `http://localhost:15672`).
 > - `GATEWAY_PORT` (`8000`), `AUTH_PORT` (`8081`), `USERS_PORT` (`8082`), `COURSES_PORT` (`8083`).
 
 ---
@@ -101,10 +116,11 @@ cd backend
 .\dev.ps1 build
 .\dev.ps1 build -Only auth,api-gateway
 
-# Delegate directly to backend/db-migration/migrate.ps1
-.\dev.ps1 migrate-info      # Inspect Flyway migration history on Oracle
-.\dev.ps1 migrate           # Apply pending migrations
-.\dev.ps1 migrate-validate  # Validate applied migration checksums
+# Run per-service Flyway migrations (all DB services, or targeted with -Only)
+.\dev.ps1 migrate-info                   # Inspect Flyway history across CH_AUTH, CH_USERS, CH_COURSES
+.\dev.ps1 migrate                        # Apply pending migrations to all DB services
+.\dev.ps1 migrate -Only auth,users       # Apply migrations only for selected services
+.\dev.ps1 migrate-validate               # Validate applied migration checksums
 ```
 
 ### 2.4. How It Works
@@ -141,7 +157,7 @@ docker compose down
 
 ### 3.2. Scenario B — Machines Without Local Oracle (Containerized Oracle Overlay)
 
-Combine `compose.yml` with `compose.oracle.yml` so Docker automatically provisions an **Oracle Free 23** container (`gvenzl/oracle-free:23-slim`), creates the application user from `SPRING_DATASOURCE_USERNAME` / `SPRING_DATASOURCE_PASSWORD` in `backend/.env`, switches all backend services to `oracle:1521/FREEPDB1`, and runs Flyway `db-migrate` to create all 24 tables:
+Combine `compose.yml` with `compose.oracle.yml` so Docker automatically provisions an **Oracle Free 23** container (`gvenzl/oracle-free:23-slim`), runs `db-bootstrap/01-create-schemas.sh` to create `CH_AUTH`, `CH_USERS`, and `CH_COURSES`, starts **RabbitMQ**, switches all backend services to `oracle:1521/FREEPDB1`, and lets each service run its own Flyway V1 migration automatically on boot:
 
 ```powershell
 # Start full stack with containerized Oracle (host port 1522 -> container port 1521)
@@ -178,14 +194,15 @@ docker compose -f compose.yml -f compose.oracle.yml config --quiet
 
 ### 3.4. Startup Dependency Chain
 ```text
-[Oracle Database (host local OR oracle container)]
-                        │
+[Oracle DB (host local OR oracle container + db-bootstrap)]   [RabbitMQ (:5672 / UI :15672)]
+                        │                                                 │
+                        └───────────────────────┬─────────────────────────┘
+                                                ▼
+1. auth (8081, CH_AUTH) + courses (8083, CH_COURSES)  (each runs its own Flyway on boot)
+                        │  auth service_healthy + rabbitmq service_healthy
                         ▼
-1. db-migrate   (runs Flyway flyway:migrate once, exits 0; safe/no-op if V1 is already applied)
-                        │  service_completed_successfully
-                        ▼
-2. auth (8081) + users (8082) + courses (8083)  (waits for container healthchecks)
-                        │  service_healthy
+2. users (8082, CH_USERS)  (runs its own Flyway, subscribes to auth.user.registered)
+                        │  all service_healthy
                         ▼
 3. api-gateway (8000)  (routes via Docker DNS: http://auth:8081, http://users:8082, http://courses:8083)
 ```

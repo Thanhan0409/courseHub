@@ -1,16 +1,16 @@
 # CourseHub — Backend Architecture
 
-> **Analysis basis**: Full inspection of all Java source files, `pom.xml` files, `application.properties`, `db-migration/`, orchestration scripts (`dev.ps1`, `scripts/services.json`), Docker definitions (`Dockerfile`, `.dockerignore`, `compose.yml`, `compose.oracle.yml`), and test suites across `backend/db-migration`, `backend/api-gateway`, `backend/auth`, `backend/users`, and `backend/courses`.
+> **Analysis basis**: Full inspection of all Java source files, `pom.xml` files, `application.properties`, `db-bootstrap/`, per-service Flyway migrations, orchestration scripts (`dev.ps1`, `scripts/services.json`), Docker definitions (`Dockerfile`, `.dockerignore`, `compose.yml`, `compose.oracle.yml`), and test suites across `backend/api-gateway`, `backend/auth`, `backend/users`, and `backend/courses`.
 
 ## 1. Backend Modules Overview
 
-| Module | Artifact | Default Port | Env Overrides | Status |
-| :--- | :--- | :--- | :--- | :--- |
-| `backend/db-migration` | `com.coursehub:db-migration` | N/A (CLI / Maven) | `SPRING_DATASOURCE_*` (via `backend/.env`) | **Implemented** (Flyway `12.4.0` Oracle migrations: `V1`–`V4`, `migrate.ps1`) |
-| `backend/api-gateway` | `com.coursehub:api-gateway` | `8000` | `GATEWAY_PORT`, `AUTH_PORT`, `USERS_PORT`, `COURSES_PORT`, `AUTH_SERVICE_URL`, `USERS_SERVICE_URL`, `COURSES_SERVICE_URL` | **Implemented** (routing, CORS, Swagger UI) |
-| `backend/auth` | `com.coursehub:auth` | `8081` | `AUTH_PORT`, `SPRING_DATASOURCE_*` (via `../.env`) | **Implemented (Oracle JPA + JWKS + role claim)** |
-| `backend/users` | `com.coursehub:users` | `8082` | `USERS_PORT`, `AUTH_SERVICE_URL`, `AUTH_PORT`, `TEACHER_REGISTRATION_FEE`, `SPRING_DATASOURCE_*` (via `../.env`) | **Implemented (Oracle JPA + JWKS Resource Server)** |
-| `backend/courses` | `com.coursehub:courses` | `8083` | `COURSES_PORT`, `AUTH_SERVICE_URL`, `AUTH_PORT`, `CLOUDINARY_*`, `SPRING_DATASOURCE_*` (via `../.env`) | **Implemented (Oracle JPA + JWKS Resource Server + RBAC + Chapters/Lessons/Cloudinary)** |
+| Module | Artifact | Default Port | Oracle Schema / Env Overrides | Status |
+| :--- | :--- | :---: | :--- | :--- |
+| `backend/api-gateway` | `com.coursehub:api-gateway` | `8000` | None (`GATEWAY_PORT`, `AUTH_PORT`, `USERS_PORT`, `COURSES_PORT`, `*_SERVICE_URL`) | **Implemented** (routing, CORS, unified Swagger UI) |
+| `backend/auth` | `com.coursehub:auth` | `8081` | `CH_AUTH` (`AUTH_PORT`, `ORACLE_DATASOURCE_URL`, `AUTH_DB_*`, `RABBITMQ_*`, `FLYWAY_ENABLED`) | **Implemented (Oracle JPA + Flyway V1 + JWKS + RabbitMQ events/RPC)** |
+| `backend/users` | `com.coursehub:users` | `8082` | `CH_USERS` (`USERS_PORT`, `ORACLE_DATASOURCE_URL`, `USERS_DB_*`, `RABBITMQ_*`, `AUTH_SERVICE_URL`, `TEACHER_REGISTRATION_FEE`) | **Implemented (Oracle JPA + Flyway V1 + JWKS + RabbitMQ consumer/RPC)** |
+| `backend/courses` | `com.coursehub:courses` | `8083` | `CH_COURSES` (`COURSES_PORT`, `ORACLE_DATASOURCE_URL`, `COURSES_DB_*`, `AUTH_SERVICE_URL`, `CLOUDINARY_*`) | **Implemented (Oracle JPA + Flyway V1 + JWKS + RBAC + Chapters/Lessons/Cloudinary)** |
+| `backend/db-bootstrap` | DBA scripts (non-Maven) | N/A | `01-create-schemas.sql`/`.sh`, `02-migrate-legacy-data.sql`, `bootstrap-local.ps1` | **Implemented** (one-time Oracle user/schema provisioning & optional legacy migration) |
 
 ---
 
@@ -48,12 +48,13 @@
 | Package | Classes | Responsibility |
 | :--- | :--- | :--- |
 | `(root)` | `AuthApplication.java` | `@SpringBootApplication` + `@OpenAPIDefinition(servers = @Server(url = "/"))` + `@SecurityScheme(name = "bearerAuth", ...)` (enables Swagger Authorize button via Gateway). |
-| `config` | `SecurityConfig.java`, `JwtConfig.java` | Stateless Spring Security filter chain, BCrypt encoder, UTC `Clock`, ephemeral RSA-2048 `KeyPair`, shared `RSAKey` + `JWKSet` beans (`use=sig`, `alg=RS256`, `kid`), Nimbus `JwtEncoder` & `JwtDecoder`. |
+| `config` | `SecurityConfig.java`, `JwtConfig.java`, `AuthRabbitConfig.java` | Stateless Spring Security filter chain, BCrypt encoder, UTC `Clock`, ephemeral RSA-2048 `KeyPair`, shared `RSAKey` + `JWKSet` beans, Nimbus `JwtEncoder` & `JwtDecoder`, and RabbitMQ exchanges/RPC queues (`coursehub.events`, `coursehub.rpc`, `auth.rpc.user-get.queue`, `auth.rpc.user-promote-teacher.queue`). |
+| `messaging` | `AuthEventPublisher`, `RabbitAuthEventPublisher`, `AuthRpcListener`, `UserRegisteredEvent`, `AuthUserRpcRequest`, `AuthUserSnapshotReply`, `PromoteTeacherReply` | Publishes persistent UTF-8 JSON `auth.user.registered` events to `coursehub.events` (best-effort) and handles RabbitMQ RPC commands (`auth.user.get`, `auth.user.promote-teacher`). |
 | `controller` | `AuthController.java`, `JwksController.java` | `@RestController` mapped to `/api/auth`; handles 6 auth endpoints + public `GET /api/auth/.well-known/jwks.json`. |
 | `dto` | `CheckEmailRequest`, `CheckEmailResponse`, `RegisterRequest`, `LoginRequest`, `RefreshTokenRequest`, `AuthResponse`, `AccountResponse`, `ApiError` | Immutable Java `record` HTTP contracts; input normalization and Jakarta Bean Validation constraints live on request records. |
-| `service` | `AuthService.java`, `JwtService.java`, `RefreshTokenService.java` | Business logic (account lookup/creation, active status & password checks, session issuance), RS256 JWT generation, Oracle-backed opaque refresh token issuance/atomic rotation/idempotent revocation. |
-| `repository` | `AccountRepository.java`, `RefreshTokenRepository.java` | Spring Data `JpaRepository` interfaces for `UserAccount` (`findByEmail`) and `AuthRefreshToken` (`findByTokenHash`, `findByUserId`, atomic `@Modifying` `consumeByTokenHash`, `revokeByTokenHash`, `deleteExpiredByUserId`). |
-| `model` | `UserAccount.java`, `AuthRefreshToken.java` | JPA `@Entity` classes mapped 1-to-1 to Oracle `USER_ACCOUNT` (with nested `Role` and `Status` enums) and `AUTH_REFRESH_TOKEN`. |
+| `service` | `AuthService.java`, `JwtService.java`, `RefreshTokenService.java` | Business logic (account lookup/creation, event publication, RPC snapshot & role promotion, active status & password checks, session issuance), RS256 JWT generation, Oracle-backed opaque refresh token issuance/atomic rotation/idempotent revocation. |
+| `repository` | `AccountRepository.java`, `RefreshTokenRepository.java` | Spring Data `JpaRepository` interfaces for `UserAccount` (`findByEmail`, `findByIdForUpdate`) and `AuthRefreshToken` (`findByTokenHash`, `findByUserId`, atomic `@Modifying` `consumeByTokenHash`, `revokeByTokenHash`, `deleteExpiredByUserId`). |
+| `model` | `UserAccount.java`, `AuthRefreshToken.java` | JPA `@Entity` classes mapped 1-to-1 to `CH_AUTH.AUTH_ACCOUNT` (omitting profile-only `PHONE`/`AVATAR_URL`) and `CH_AUTH.AUTH_REFRESH_TOKEN`. |
 | `exception` | `AuthExceptionHandler.java`, `DuplicateEmailException`, `InvalidCredentialsException`, `InvalidRefreshTokenException` | `@RestControllerAdvice` mapping domain, validation, and malformed JSON exceptions into uniform `ApiError` responses. |
 
 #### Traced Request Flows
@@ -106,16 +107,17 @@
 
 ---
 
-### 2.3 `backend/users` (Implemented — Oracle JPA + JWKS Resource Server)
+### 2.3 `backend/users` (Implemented — Oracle `CH_USERS` + Flyway V1 + JWKS + RabbitMQ)
 - **Package root**: `com.coursehub.users`
 - **Package Structure & Responsibilities**:
   - `(root)` `UsersApplication.java`: `@SpringBootApplication`, `@OpenAPIDefinition(servers = @Server(url = "/"))`, `@SecurityScheme(name = "bearerAuth", ...)`.
-  - `config`: `JwtConfig.java` (UTC `Clock`, lazy `NimbusJwtDecoder.withJwkSetUri(...)` pointing to `auth`'s JWKS endpoint with `JwtTimestampValidator(Duration.ZERO)` + `JwtIssuerValidator("coursehub-auth")`, `JwtAuthenticationConverter` mapping claim `role` → `ROLE_*`), `SecurityConfig.java` (stateless Bearer JWT, `permitAll` on `GET /api/users/v3/api-docs` & `GET /actuator/health`, JSON `ApiError` on `401`/`403`).
+  - `config`: `JwtConfig.java` (JWKS `JwtDecoder` + `role` → `ROLE_*`), `SecurityConfig.java`, `UsersRabbitConfig.java` (`coursehub.events`, `coursehub.dlx`, `users.auth-user-registered.queue` + DLQ `users.auth-user-registered.dlq`, `coursehub.rpc`).
+  - `messaging`: `UserRegisteredEventListener` (consumes `auth.user.registered`), `UserProfileSyncService` (idempotent upsert into `CH_USERS.USER_PROFILE`), `AuthRpcClient` / `RabbitAuthRpcClient` (sends UTF-8 JSON RabbitMQ RPC to `auth.user.get` & `auth.user.promote-teacher`).
   - `controller`: `UsersController.java` (`/api/users`, `@SecurityRequirement(name = "bearerAuth")`): `GET /me`, `GET /me/teacher-registration/config`, `GET /me/teacher-registration`, `POST /me/teacher-registration`.
-  - `service`: `TeacherRegistrationService.java` — reads configurable `coursehub.teacher.registration-fee` (`${TEACHER_REGISTRATION_FEE:0}`), acquires pessimistic row lock (`findByIdForUpdate`) inside `@Transactional`, rejects banned (`403 ACCOUNT_BANNED`) or already-teacher/admin (`409 ALREADY_A_TEACHER`) accounts, rejects fee > 0 (`501 PAYMENT_SERVICE_NOT_AVAILABLE` until Payment Service is integrated), inserts `TEACHER_REGISTRATION` (`FREE_WAIVED` / `COMPLETED`) and calls `account.promoteToTeacher(now)` (JPA dirty checking updates `USER_ACCOUNT.ROLE = 'TEACHER'`).
-  - `model` / `repository`: `UserAccount` (bounded-context mapping omitting `PASSWORD_HASH`), `TeacherRegistration`, `UserAccountRepository` (`findByIdForUpdate`), `TeacherRegistrationRepository`.
-  - `dto` / `exception`: `TeacherRegistrationRequest`, `TeacherRegistrationResponse`, `TeacherRegistrationConfigResponse`, `UserProfileResponse`, `ApiError`, `UsersExceptionHandler`.
-- **Tests**: `UsersApplicationTests.java` + `TeacherRegistrationTests.java` (5 tests total verifying unauthenticated `401`, config & 0 VND upgrade + Oracle persistence + duplicate `409`, validation `400`, banned `403`).
+  - `service`: `TeacherRegistrationService.java` — ensures `USER_PROFILE` exists (lazy RPC backfill via `auth.user.get` if missing), acquires pessimistic row lock (`findByIdForUpdate`) inside `@Transactional`, rejects banned (`403`), already-teacher (`409`), or fee > 0 (`501`), calls `authRpcClient.promoteToTeacher(userId)` over RabbitMQ RPC (rolling back with `503 AUTH_SERVICE_UNAVAILABLE` if broker/auth is unavailable), inserts `TEACHER_REGISTRATION` (`FREE_WAIVED` / `COMPLETED`), and updates `USER_PROFILE.ROLE = 'TEACHER'`.
+  - `model` / `repository`: `UserProfile` (`CH_USERS.USER_PROFILE`, assigned PK `USER_ID`), `TeacherRegistration` (`CH_USERS.TEACHER_REGISTRATION`), `UserProfileRepository` (`findByIdForUpdate`), `TeacherRegistrationRepository`.
+  - `dto` / `exception`: `TeacherRegistrationRequest`, `TeacherRegistrationResponse`, `TeacherRegistrationConfigResponse`, `UserProfileResponse`, `ApiError`, `UsersExceptionHandler` (includes `503 AUTH_SERVICE_UNAVAILABLE`).
+- **Tests**: `UsersApplicationTests.java` + `TeacherRegistrationTests.java` (8 tests verifying `401`, seeded admin profile `100000`, RabbitMQ RPC teacher upgrade + duplicate `409`, idempotent event consumer + lazy RPC backfill, `503` rollback on RPC outage, validation `400`, banned `403`).
 
 ---
 
@@ -141,15 +143,15 @@
 
 ---
 
-### 2.5 `backend/db-migration` (Centralized Flyway Module)
-- **Type**: Non-HTTP Maven module (`packaging: jar`, no Spring Boot main class) shared across all services using the `COURSEHUB` Oracle schema.
-- **Implemented files**:
-  - `pom.xml`: Configures `org.flywaydb:flyway-maven-plugin` (`12.4.0`) with `flyway-database-oracle` and `ojdbc11:23.26.4.0.0`, `validateMigrationNaming=true`, `baselineOnMigrate=false`, `cleanDisabled=true`.
-  - `V1__init_coursehub_schema.sql`: Initial Oracle migration creating 24 tables, PK/FK/UNIQUE/CHECK constraints, 25 FK indexes, and column comments.
-  - `V2__add_auth_refresh_token_and_update_user_account.sql`: V2 migration adding `PHONE`, `AVATAR_URL`, and `ROLE` (`STUDENT`, `TEACHER`, `ADMIN`) to `USER_ACCOUNT` and creating `AUTH_REFRESH_TOKEN`.
-  - `V3__add_teacher_registration_and_seed_categories.sql`: V3 migration creating `TEACHER_REGISTRATION` (with `IX_TEACHER_REG_USER_ID`, fee/payment/status constraints) and seeding 18 K-12 & professional categories into `CATEGORY`.
-  - `V4__enrich_chapter_and_lesson_columns.sql`: V4 migration adding `DISPLAY_ORDER`, `CREATED_AT`, `UPDATED_AT` to `CHAPTER` and `DESCRIPTION` (`VARCHAR2(2000 CHAR)`), `IS_PREVIEW` (`NUMBER(1)`), `CREATED_AT`, `UPDATED_AT` to `LESSON`.
-  - `migrate.ps1`: PowerShell helper supporting `migrate`, `info`, `validate`, `repair`, `baseline`; loads `backend/.env` (see `backend/.env.example`) and resolves Maven automatically from `PATH` or `~/.m2/wrapper/dists`.
+### 2.5 `backend/db-bootstrap` & Per-Service Flyway Migrations
+- **DBA Provisioning (`backend/db-bootstrap/`)**: Replaces the legacy single-schema `backend/db-migration` module with one-time DBA scripts:
+  - `01-create-schemas.sql` & `bootstrap-local.ps1`: Creates isolated least-privilege Oracle users/schemas (`CH_AUTH`, `CH_USERS`, `CH_COURSES`) on `FREEPDB1` for local Oracle setups.
+  - `01-create-schemas.sh`: Mounted into `/container-entrypoint-initdb.d/` in `compose.oracle.yml` to provision the 3 users automatically on first container startup using passwords from `backend/.env`.
+  - `02-migrate-legacy-data.sql`: Optional idempotent script to copy existing local dev data from legacy `COURSEHUB` schema into `CH_AUTH`, `CH_USERS`, and `CH_COURSES` and resynchronize Oracle `IDENTITY` sequences.
+- **Autonomous Per-Service Flyway (`12.4.0`)**: Each DB-backed service embeds `spring-boot-starter-flyway` + `flyway-database-oracle` (auto-migrating on boot via `spring.flyway.enabled=${FLYWAY_ENABLED:true}`) plus `flyway-maven-plugin` for CLI execution via `.\dev.ps1 migrate [-Only auth,users,courses]`:
+  - `backend/auth/src/main/resources/db/migration/V1__init_auth_schema.sql` (`AUTH_ACCOUNT` + seeded admin `admin@coursehub.vn`, `AUTH_REFRESH_TOKEN`).
+  - `backend/users/src/main/resources/db/migration/V1__init_users_schema.sql` (`USER_PROFILE` + matching admin `100000`, `TEACHER_REGISTRATION`).
+  - `backend/courses/src/main/resources/db/migration/V1__init_courses_schema.sql` (8 course/chapter/lesson tables + 18 seeded categories, zero cross-schema FKs).
 
 ---
 
@@ -158,17 +160,10 @@
 Detailed usage instructions live in `backend/ENVIRONMENT_GUIDE.md`. Two complementary workflows are implemented:
 
 ### 3.1 Local JVM Runner (`backend/dev.ps1` + `backend/scripts/services.json`)
-- **Declarative Registry** (`backend/scripts/services.json`): Lists `auth` (`8081`, `startOrder: 1`, `requiresDb: true`), `users` (`8082`, `startOrder: 1`, `requiresDb: true`), `courses` (`8083`, `startOrder: 1`, `requiresDb: true`), and `api-gateway` (`8000`, `startOrder: 2`, `requiresDb: false`). Adding future microservices (`8084`–`8094`) only requires adding an entry here.
-- **Healthcheck Endpoints**:
-  - `auth` uses `GET /api/auth/v3/api-docs` (public OpenAPI endpoint) because `/actuator/health` requires Bearer JWT authentication (`SecurityConfig.java`, verified by `RegistrationTests#keepsOtherEndpointsProtected`).
-  - `users`, `courses`, and `api-gateway` use `GET /actuator/health`.
-- **Commands & Lifecycle**: `up`, `down`, `restart`, `status`, `logs <service>`, `build`, `migrate`, `migrate-info`, `migrate-validate` with `-Only`, `-Exclude`, `-Build`, `-Migrate`, `-Tail`, `-Follow`, `-Err`. Loads `backend/.env` (preserving terminal overrides), launches packaged `java -jar` processes in parallel per `startOrder` batch, tracks Java PIDs and stdout/stderr logs under gitignored `backend/.run/`.
+- **Declarative Registry** (`backend/scripts/services.json`): Lists `auth` (`8081`, `CH_AUTH`), `users` (`8082`, `CH_USERS`), `courses` (`8083`, `CH_COURSES`) with per-service `dbUrlEnv`/`dbUserEnv`/`dbPassEnv` metadata, and `api-gateway` (`8000`, `startOrder: 2`, `requiresDb: false`).
+- **Commands & Lifecycle**: `up`, `down`, `restart`, `status`, `logs <service>`, `build`, `migrate`, `migrate-info`, `migrate-validate` with `-Only`, `-Exclude`, `-Build`, `-Migrate`, `-Tail`, `-Follow`, `-Err`. Flyway commands iterate over selected DB-backed services using each service's own `pom.xml` and Oracle schema user.
 
 ### 3.2 Docker Compose (`backend/Dockerfile`, `backend/.dockerignore`, `backend/compose.yml`, `backend/compose.oracle.yml`)
-- **Shared Multi-Stage `backend/Dockerfile`**:
-  - `builder` (`maven:3.9-eclipse-temurin-21`) parameterized with `ARG MODULE_NAME` packages any Spring Boot module JAR with dependency layer caching.
-  - `runtime` (`eclipse-temurin:21-jre-alpine`) runs `/app/app.jar` under a non-root `appuser` and provides `wget` for container `HEALTHCHECK` probes.
-  - `db-migrate` (`maven:3.9-eclipse-temurin-21`) pre-resolves Flyway `12.4.0` + `ojdbc11` plugins at build time and executes one-shot `flyway:migrate` at startup.
-- **Build Context Security** (`backend/.dockerignore`): Excludes `.env`, `.env.*`, `**/target/`, `.run/`, local scripts, and IDE folders from Docker build contexts.
-- **Default Stack (`backend/compose.yml`, project `coursehub-backend`)**: Connects to the host's local Oracle Database via `DOCKER_DATASOURCE_URL` (default `jdbc:oracle:thin:@//host.docker.internal:1521/FREEPDB1`, `extra_hosts: host.docker.internal:host-gateway`) using required credentials from `backend/.env`. Passes `AUTH_SERVICE_URL: http://auth:8081` to `users` and `courses` (plus `TEACHER_REGISTRATION_FEE` to `users` and `CLOUDINARY_*` to `courses`) for container-to-container JWKS fetching and media signing. Enforces startup ordering: `db-migrate` (`service_completed_successfully`) → `auth`, `users`, `courses` (`service_healthy`) → `api-gateway` (routes via Docker DNS `http://auth:8081`, `http://users:8082`, `http://courses:8083`).
-- **Containerized Oracle Overlay (`backend/compose.oracle.yml`)**: Adds `oracle` (`gvenzl/oracle-free:23-slim`, `ORACLE_RANDOM_PASSWORD=true`, `APP_USER`/`APP_USER_PASSWORD` from `backend/.env`, host port `${ORACLE_DOCKER_PORT:-1522}:1521`, named volume `oracle_data`, `healthcheck.sh`), overrides `SPRING_DATASOURCE_URL` to `jdbc:oracle:thin:@//oracle:1521/FREEPDB1` for `db-migrate` and all DB services, and gates `db-migrate` on `oracle` `service_healthy`.
+- **Shared Multi-Stage `backend/Dockerfile`**: `builder` (`maven:3.9-eclipse-temurin-21`) packages any module JAR (including its Flyway migrations) and `runtime` (`eclipse-temurin:21-jre-alpine`) runs `/app/app.jar` as non-root `appuser`.
+- **Default Stack (`backend/compose.yml`, project `coursehub-backend`)**: Includes `rabbitmq` (`rabbitmq:4-management-alpine`, ports `5672` & `15672`, volume `rabbitmq_data`), plus `auth`, `users`, `courses`, and `api-gateway`. Each DB service connects to host Oracle via `DOCKER_ORACLE_DATASOURCE_URL` using its own least-privilege credentials (`AUTH_DB_*`, `USERS_DB_*`, `COURSES_DB_*`) and auto-runs its own Flyway migrations on startup. `auth` and `users` wait on `rabbitmq` `service_healthy`.
+- **Containerized Oracle Overlay (`backend/compose.oracle.yml`)**: Adds `oracle` (`gvenzl/oracle-free:23-slim`), mounts `backend/db-bootstrap/01-create-schemas.sh` to auto-create `CH_AUTH`, `CH_USERS`, and `CH_COURSES`, overrides `ORACLE_DATASOURCE_URL` to `jdbc:oracle:thin:@//oracle:1521/FREEPDB1`, and gates `auth`/`users`/`courses` on `oracle` `service_healthy`.
