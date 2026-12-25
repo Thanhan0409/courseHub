@@ -98,6 +98,20 @@ export const useTeacherCoursesStore = defineStore('teacher-courses', () => {
     }
   }
 
+  function setCourseLessonCount(courseId: number, lessonCount: number) {
+    const safeCount = Math.max(0, Math.floor(lessonCount))
+    const index = courses.value.findIndex(item => item.id === courseId)
+    if (index >= 0) {
+      const existing = courses.value[index]
+      if (existing) {
+        courses.value[index] = { ...existing, lessonCount: safeCount }
+      }
+    }
+    if (currentCourse.value?.id === courseId) {
+      currentCourse.value = { ...currentCourse.value, lessonCount: safeCount }
+    }
+  }
+
   async function loadCategories(force = false): Promise<CourseCategory[]> {
     if (!force && categories.value.length > 0) return categories.value
     loadingCategories.value = true
@@ -335,5 +349,6 @@ export const useTeacherCoursesStore = defineStore('teacher-courses', () => {
     hideCourse,
     unhideCourse,
     getCourse,
+    setCourseLessonCount,
   }
 })

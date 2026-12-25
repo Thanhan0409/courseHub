@@ -28,7 +28,6 @@ import CoursePagination from '../../components/teacher/courses/CoursePagination.
 import CourseFormDialog from '../../components/teacher/courses/CourseFormDialog.vue'
 import { useAuthStore } from '../../stores/auth'
 import { useTeacherCoursesStore } from '../../stores/teacherCourses'
-import { useTeacherChaptersStore } from '../../stores/teacherChapters'
 import type { Course, CourseFormInput, CourseSort, CourseStatusFilter } from '../../models/course'
 import '../../styles/teacher-courses.css'
 
@@ -38,7 +37,6 @@ const MIN_LESSONS_FOR_REVIEW = 2
 
 const auth = useAuthStore()
 const store = useTeacherCoursesStore()
-const chaptersStore = useTeacherChaptersStore()
 const router = useRouter()
 const sidebarOpen = ref(false)
 const formDialogOpen = ref(false)
@@ -281,8 +279,7 @@ function askForConfirmation(course: Course, kind: ConfirmActionKind) {
   store.clearError()
 
   if (kind === 'submit') {
-    const lessonCount = chaptersStore.getLessonCount(course.id)
-    if (lessonCount < MIN_LESSONS_FOR_REVIEW) {
+    if (course.lessonCount < MIN_LESSONS_FOR_REVIEW) {
       reviewBlockedCourse.value = course
       return
     }
@@ -616,7 +613,7 @@ async function openCourseDetail(courseId: number, openContentTab = false) {
         <div class="dialog-warning-box">
           <strong>Yêu cầu bắt buộc: Tối thiểu {{ MIN_LESSONS_FOR_REVIEW }} bài học</strong>
           Hiện khóa học có
-          <strong>{{ chaptersStore.getLessonCount(reviewBlockedCourse.id) }} / {{ MIN_LESSONS_FOR_REVIEW }} bài học</strong>.
+          <strong>{{ reviewBlockedCourse.lessonCount }} / {{ MIN_LESSONS_FOR_REVIEW }} bài học</strong>.
           Vui lòng tạo đủ ít nhất {{ MIN_LESSONS_FOR_REVIEW }} bài học trong mục <em>Nội dung khóa học</em> trước khi gửi duyệt.
         </div>
         <div class="dialog-actions">

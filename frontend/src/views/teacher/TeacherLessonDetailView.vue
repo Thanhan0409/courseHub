@@ -2,11 +2,10 @@
 import { computed, ref, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import {
-  Check,
+  AlertCircle,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
-  Clock3,
   Download,
   ExternalLink,
   FileText,
@@ -17,6 +16,7 @@ import {
   Pencil,
   Play,
   Plus,
+  RefreshCw,
   Sparkles,
   Trash2,
   Video,
@@ -29,7 +29,7 @@ import { useAuthStore } from '../../stores/auth'
 import { useQuizStore } from '../../stores/quiz'
 import { useTeacherCoursesStore } from '../../stores/teacherCourses'
 import { useTeacherChaptersStore } from '../../stores/teacherChapters'
-import type { LessonFormInput } from '../../models/chapter'
+import type { Lesson, LessonFormInput } from '../../models/chapter'
 import type { QuizItem } from '../../models/quiz'
 import {
   buildYouTubeEmbedUrl,
@@ -66,6 +66,9 @@ const course = computed(() => {
 const readonly = computed(() => course.value?.statusCode === 'PENDING')
 
 const chapters = computed(() => chaptersStore.getChapters(courseId.value))
+const isLoadingLesson = computed(
+  () => chaptersStore.isLoading(courseId.value) && !located.value,
+)
 const located = computed(() => {
   if (!Number.isFinite(courseId.value) || !Number.isFinite(lessonId.value)) return null
   return chaptersStore.findLesson(courseId.value, lessonId.value)
@@ -80,10 +83,17 @@ const videoResource = computed(() =>
 const documentResources = computed(() =>
   currentLesson.value ? getDocumentResources(currentLesson.value.resources) : [],
 )
+const isDocumentOnly = computed(
+  () => !videoResource.value && documentResources.value.length > 0,
+)
 const lessonQuizzes = computed(() => {
   if (!currentLesson.value || !Number.isFinite(courseId.value)) return []
   return quizStore.getQuizzesByLesson(courseId.value, currentLesson.value.id)
 })
+
+function isOutlineDocumentOnly(lesson: Lesson): boolean {
+  return !getPrimaryVideoResource(lesson.resources) && getDocumentResources(lesson.resources).length > 0
+}
 
 function getOutlineQuizCount(targetLessonId: number): number {
   return quizStore.getQuizzesByLesson(courseId.value, targetLessonId).length
@@ -127,6 +137,7 @@ watch(
     if (!coursesStore.getCourse(id)) {
       void coursesStore.loadCourseDetail(id)
     }
+    void chaptersStore.loadCourseChapters(id)
   },
   { immediate: true },
 )
@@ -166,34 +177,40 @@ function toggleChapter(chapterId: number) {
 
 function openEditLesson() {
   if (readonly.value || !currentLesson.value) return
+  chaptersStore.clearError()
   dialogMode.value = 'edit'
   lessonDialogOpen.value = true
 }
 
 function openCreateLesson() {
   if (readonly.value || !chapters.value.length) return
+  chaptersStore.clearError()
   dialogMode.value = 'create'
   lessonDialogOpen.value = true
 }
 
+function closeLessonDialog() {
+  if (chaptersStore.submitting) return
+  lessonDialogOpen.value = false
+  chaptersStore.clearError()
+}
+
 async function handleLessonSubmit(input: LessonFormInput) {
   if (dialogMode.value === 'edit' && currentLesson.value) {
-    const updated = chaptersStore.updateLesson(courseId.value, currentLesson.value.id, input)
-    if (updated) {
-      quizStore.syncLessonQuizMetadata(courseId.value, updated.id, updated.lessonName)
-    }
+    const updated = await chaptersStore.updateLesson(courseId.value, currentLesson.value.id, input)
+    if (!updated) return
+    quizStore.syncLessonQuizMetadata(courseId.value, updated.id, updated.lessonName)
     lessonDialogOpen.value = false
     return
   }
 
-  const created = chaptersStore.createLesson(courseId.value, input)
+  const created = await chaptersStore.createLesson(courseId.value, input)
+  if (!created) return
   lessonDialogOpen.value = false
-  if (created) {
-    await router.push({
-      name: 'teacher-lesson-detail',
-      params: { courseId: courseId.value, lessonId: created.id },
-    })
-  }
+  await router.push({
+    name: 'teacher-lesson-detail',
+    params: { courseId: courseId.value, lessonId: created.id },
+  })
 }
 
 function handleCreateQuiz() {
@@ -252,17 +269,30 @@ function confirmDeleteQuiz() {
   deletingQuiz.value = null
 }
 
+function openDeleteDialog() {
+  chaptersStore.clearError()
+  deleteDialogOpen.value = true
+}
+
+function closeDeleteDialog() {
+  if (chaptersStore.submitting) return
+  deleteDialogOpen.value = false
+  chaptersStore.clearError()
+}
+
 async function confirmDeleteLesson() {
-  if (!currentChapter.value || !currentLesson.value) return
+  if (!currentChapter.value || !currentLesson.value || chaptersStore.submitting) return
+  const targetLessonId = currentLesson.value.id
   const fallback = nextLesson.value ?? prevLesson.value
-  const deleted = chaptersStore.deleteLesson(
+  const deleted = await chaptersStore.deleteLesson(
     courseId.value,
     currentChapter.value.id,
-    currentLesson.value.id,
+    targetLessonId,
   )
-  deleteDialogOpen.value = false
   if (!deleted) return
-  quizStore.deleteQuizzesByLesson(courseId.value, currentLesson.value.id)
+
+  deleteDialogOpen.value = false
+  quizStore.deleteQuizzesByLesson(courseId.value, targetLessonId)
 
   if (fallback) {
     await router.replace({
@@ -285,7 +315,17 @@ async function confirmDeleteLesson() {
     <main class="teacher-main">
       <TeacherTopbar @open-sidebar="sidebarOpen = true" />
 
-      <div v-if="currentLesson && currentChapter" class="ld-wrap">
+      <div v-if="isLoadingLesson" class="ld-wrap">
+        <div class="ch-empty-state">
+          <div class="ch-empty-icon">
+            <RefreshCw :size="26" class="spinning" />
+          </div>
+          <h3>Đang tải nội dung bài học...</h3>
+          <p>Hệ thống đang lấy dữ liệu chương, bài học và tài nguyên từ máy chủ.</p>
+        </div>
+      </div>
+
+      <div v-else-if="currentLesson && currentChapter" class="ld-wrap">
         <div class="ld-back-row">
           <RouterLink
             :to="{ name: 'teacher-course-detail', params: { courseId }, query: { tab: 'content' } }"
@@ -295,6 +335,21 @@ async function confirmDeleteLesson() {
           </RouterLink>
         </div>
 
+        <div
+          v-if="chaptersStore.error && !lessonDialogOpen && !deleteDialogOpen"
+          class="status-banner"
+          role="alert"
+        >
+          <div><AlertCircle :size="17" /> <span>{{ chaptersStore.error }}</span></div>
+          <button
+            class="btn ghost-btn"
+            type="button"
+            @click="chaptersStore.loadCourseChapters(courseId, true)"
+          >
+            Thử lại
+          </button>
+        </div>
+
         <header class="ld-header">
           <div>
             <div class="ld-eyebrow-row">
@@ -302,9 +357,6 @@ async function confirmDeleteLesson() {
               <span class="ch-lesson-pill">Bài {{ lessonNumberLabel }}</span>
               <span v-if="currentLesson.isPreview" class="ch-meta-chip preview">
                 <Sparkles :size="12" /> Học thử miễn phí
-              </span>
-              <span v-if="currentLesson.durationText" class="ch-meta-chip time">
-                <Clock3 :size="12" /> {{ currentLesson.durationText }}
               </span>
             </div>
             <h1>{{ currentLesson.lessonName }}</h1>
@@ -323,7 +375,7 @@ async function confirmDeleteLesson() {
             <button
               type="button"
               class="btn btn-danger-outline"
-              @click="deleteDialogOpen = true"
+              @click="openDeleteDialog"
             >
               <Trash2 :size="15" /> Xóa bài học
             </button>
@@ -360,23 +412,17 @@ async function confirmDeleteLesson() {
 
               <div v-else class="ld-stage-empty">
                 <div class="ld-stage-empty-icon">
-                  <component :is="currentLesson.primaryType === 'VIDEO' ? Video : FileText" :size="26" />
+                  <component :is="isDocumentOnly ? FileText : Video" :size="26" />
                 </div>
                 <h3>
                   {{
-                    videoResource && videoResource.provider === 'CLOUDINARY'
-                      ? 'Video cục bộ cần chọn lại sau khi làm mới trang'
-                      : currentLesson.primaryType === 'VIDEO'
-                        ? 'Bài học này chưa có video bài giảng'
-                        : 'Bài học dạng bài đọc & tài liệu'
+                    isDocumentOnly
+                      ? 'Bài học dạng bài đọc & tài liệu'
+                      : 'Bài học này chưa có video bài giảng'
                   }}
                 </h3>
                 <p>
-                  {{
-                    videoResource && videoResource.provider === 'CLOUDINARY'
-                      ? `Đã lưu thông tin tệp "${videoResource.fileName}". Tệp tải lên sẽ được lưu trữ vĩnh viễn khi kết nối Cloudinary / Content Service.`
-                      : 'Bạn có thể gắn liên kết YouTube, tải tệp video trực tiếp hoặc đính kèm tài liệu học tập trong phần chỉnh sửa bài học.'
-                  }}
+                  Bạn có thể gắn liên kết YouTube, tải tệp video trực tiếp lên Cloudinary hoặc đính kèm tài liệu học tập trong phần chỉnh sửa bài học.
                 </p>
                 <button
                   v-if="!readonly"
@@ -404,19 +450,9 @@ async function confirmDeleteLesson() {
               <p v-if="currentLesson.description" class="ld-description">
                 {{ currentLesson.description }}
               </p>
-              <p v-else class="ld-empty-copy">
-                Chưa có mô tả cho bài học này. Nhấn “Chỉnh sửa bài học” để bổ sung tóm tắt nội dung.
+              <p v-else class="ld-empty-copy" style="margin-bottom: 0">
+                Chưa có mô tả cho bài học này. Nhấn “Chỉnh sửa bài học” để bổ sung nội dung &amp; mục tiêu học tập.
               </p>
-
-              <template v-if="currentLesson.objectives.length">
-                <h3 class="ld-subhead">Mục tiêu học tập</h3>
-                <ul class="ld-objectives">
-                  <li v-for="(objective, idx) in currentLesson.objectives" :key="idx">
-                    <span class="ld-obj-check"><Check :size="13" /></span>
-                    <span>{{ objective }}</span>
-                  </li>
-                </ul>
-              </template>
             </section>
 
             <!-- Lesson Quizzes -->
@@ -523,10 +559,12 @@ async function confirmDeleteLesson() {
                   <a
                     v-else-if="doc.sourceUrl"
                     :href="doc.sourceUrl"
+                    target="_blank"
+                    rel="noopener noreferrer"
                     :download="doc.fileName"
                     class="ch-icon-btn"
-                    title="Tải xuống tài liệu"
-                    aria-label="Tải xuống tài liệu"
+                    title="Mở / tải xuống tài liệu"
+                    aria-label="Mở / tải xuống tài liệu"
                   >
                     <Download :size="16" />
                   </a>
@@ -581,7 +619,7 @@ async function confirmDeleteLesson() {
                       :class="{ current: item.id === currentLesson.id }"
                       :aria-current="item.id === currentLesson.id ? 'page' : undefined"
                     >
-                      <component :is="item.primaryType === 'VIDEO' ? Video : FileText" :size="14" />
+                      <component :is="isOutlineDocumentOnly(item) ? FileText : Video" :size="14" />
                       <span>{{ item.lessonName }}</span>
                       <span
                         v-if="getOutlineQuizCount(item.id) > 0"
@@ -590,7 +628,6 @@ async function confirmDeleteLesson() {
                       >
                         {{ getOutlineQuizCount(item.id) }}Q
                       </span>
-                      <small v-if="item.durationText">{{ item.durationText }}</small>
                     </RouterLink>
                   </div>
                 </section>
@@ -632,7 +669,7 @@ async function confirmDeleteLesson() {
       <div v-else class="ld-wrap">
         <div class="ch-empty-state">
           <h3>Không tìm thấy bài học</h3>
-          <p>Bài học này không tồn tại hoặc đã bị xóa khỏi khóa học.</p>
+          <p>{{ chaptersStore.error || 'Bài học này không tồn tại hoặc đã bị xóa khỏi khóa học.' }}</p>
           <RouterLink
             :to="{ name: 'teacher-course-detail', params: { courseId }, query: { tab: 'content' } }"
             class="btn btn-brand"
@@ -645,10 +682,14 @@ async function confirmDeleteLesson() {
 
     <LessonFormDialog
       :open="lessonDialogOpen"
+      :course-id="courseId"
       :chapters="chapters"
       :default-chapter-id="currentChapter?.id ?? chapters[0]?.id ?? 0"
       :lesson="dialogMode === 'edit' ? currentLesson : null"
-      @close="lessonDialogOpen = false"
+      :submitting="chaptersStore.submitting"
+      :error="chaptersStore.error"
+      :field-errors="chaptersStore.fieldErrors"
+      @close="closeLessonDialog"
       @submit="handleLessonSubmit"
     />
 
@@ -657,7 +698,7 @@ async function confirmDeleteLesson() {
         v-if="deleteDialogOpen && currentLesson"
         class="dialog-backdrop"
         role="presentation"
-        @mousedown.self="deleteDialogOpen = false"
+        @mousedown.self="closeDeleteDialog"
       >
         <div class="dialog-card" role="alertdialog" aria-modal="true" aria-labelledby="ld-delete-title">
           <div class="dialog-icon danger">
@@ -667,9 +708,26 @@ async function confirmDeleteLesson() {
           <p>
             Bài học <strong>“{{ currentLesson.lessonName }}”</strong> cùng toàn bộ tài nguyên đính kèm sẽ bị xóa khỏi chương.
           </p>
+          <p v-if="chaptersStore.error" class="ch-error-banner" role="alert">
+            {{ chaptersStore.error }}
+          </p>
           <div class="dialog-actions">
-            <button type="button" class="btn ghost-btn" @click="deleteDialogOpen = false">Hủy</button>
-            <button type="button" class="btn danger-btn" @click="confirmDeleteLesson">Xác nhận xóa</button>
+            <button
+              type="button"
+              class="btn ghost-btn"
+              :disabled="chaptersStore.submitting"
+              @click="closeDeleteDialog"
+            >
+              Hủy
+            </button>
+            <button
+              type="button"
+              class="btn danger-btn"
+              :disabled="chaptersStore.submitting"
+              @click="confirmDeleteLesson"
+            >
+              {{ chaptersStore.submitting ? 'Đang xóa...' : 'Xác nhận xóa' }}
+            </button>
           </div>
         </div>
       </div>

@@ -617,7 +617,7 @@ onBeforeUnmount(() => {
                 </button>
 
                 <p v-if="!supportsAdaptiveRenditions" class="lvp-menu-note">
-                  Tệp nguồn đơn: luồng phân giải đa mức sẽ tự động kích hoạt khi kết nối Cloudinary / HLS.
+                  Video liên kết ngoài nguồn đơn: tải video trực tiếp lên Cloudinary để kích hoạt chuyển độ phân giải thực 360p–1080p.
                 </p>
               </template>
 

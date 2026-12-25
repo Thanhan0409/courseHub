@@ -42,6 +42,7 @@ export interface Course {
   teacherId: number
   createdAt: string
   updatedAt: string
+  lessonCount: number
   accent: CourseAccent
   thumbnail: CourseThumbnail | null
   latestReview: CourseReview | null

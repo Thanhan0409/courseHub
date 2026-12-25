@@ -5,7 +5,6 @@ import {
   ArrowDown,
   ArrowUp,
   ChevronDown,
-  Clock3,
   Copy,
   Eye,
   FileText,
@@ -33,6 +32,7 @@ const props = withDefaults(
     totalChapters: number
     expanded: boolean
     readonly?: boolean
+    busy?: boolean
     searchActive?: boolean
     isChapterDropTarget?: boolean
     lessonDropTargetId?: number | null
@@ -40,6 +40,7 @@ const props = withDefaults(
   }>(),
   {
     readonly: false,
+    busy: false,
     searchActive: false,
     isChapterDropTarget: false,
     lessonDropTargetId: null,
@@ -73,7 +74,7 @@ const emit = defineEmits<{
 const collapsedQuizLessonIds = ref<Set<number>>(new Set())
 
 const chapterNumber = computed(() => String(props.chapterIndex + 1).padStart(2, '0'))
-const canDrag = computed(() => !props.readonly && !props.searchActive)
+const canDrag = computed(() => !props.readonly && !props.busy && !props.searchActive)
 
 function lessonHasVideo(lesson: Lesson) {
   return getPrimaryVideoResource(lesson.resources)
@@ -81,6 +82,10 @@ function lessonHasVideo(lesson: Lesson) {
 
 function lessonDocCount(lesson: Lesson) {
   return getDocumentResources(lesson.resources).length
+}
+
+function isDocumentOnlyLesson(lesson: Lesson): boolean {
+  return !lessonHasVideo(lesson) && lessonDocCount(lesson) > 0
 }
 
 function getLessonQuizzes(lessonId: number): QuizItem[] {
@@ -145,7 +150,7 @@ function toggleLessonQuizzes(lessonId: number) {
           class="ch-icon-btn"
           title="Chuyển chương lên"
           aria-label="Chuyển chương lên"
-          :disabled="chapterIndex === 0 || searchActive"
+          :disabled="chapterIndex === 0 || searchActive || busy"
           @click="emit('moveChapter', chapter.id, 'up')"
         >
           <ArrowUp :size="15" />
@@ -155,7 +160,7 @@ function toggleLessonQuizzes(lessonId: number) {
           class="ch-icon-btn"
           title="Chuyển chương xuống"
           aria-label="Chuyển chương xuống"
-          :disabled="chapterIndex === totalChapters - 1 || searchActive"
+          :disabled="chapterIndex === totalChapters - 1 || searchActive || busy"
           @click="emit('moveChapter', chapter.id, 'down')"
         >
           <ArrowDown :size="15" />
@@ -165,6 +170,7 @@ function toggleLessonQuizzes(lessonId: number) {
           class="ch-icon-btn"
           title="Đổi tên chương"
           aria-label="Đổi tên chương"
+          :disabled="busy"
           @click="emit('editChapter', chapter)"
         >
           <Pencil :size="15" />
@@ -174,6 +180,7 @@ function toggleLessonQuizzes(lessonId: number) {
           class="ch-icon-btn danger"
           title="Xóa chương"
           aria-label="Xóa chương"
+          :disabled="busy"
           @click="emit('deleteChapter', chapter)"
         >
           <Trash2 :size="15" />
@@ -212,8 +219,11 @@ function toggleLessonQuizzes(lessonId: number) {
 
               <span class="ch-lesson-order">{{ String(lessonIndex + 1).padStart(2, '0') }}</span>
 
-              <span class="ch-lesson-type-icon" :class="lesson.primaryType.toLowerCase()">
-                <component :is="lesson.primaryType === 'VIDEO' ? Video : FileText" :size="15" />
+              <span
+                class="ch-lesson-type-icon"
+                :class="isDocumentOnlyLesson(lesson) ? 'document' : 'video'"
+              >
+                <component :is="isDocumentOnlyLesson(lesson) ? FileText : Video" :size="15" />
               </span>
 
               <div class="ch-lesson-copy">
@@ -231,7 +241,7 @@ function toggleLessonQuizzes(lessonId: number) {
                   <span v-if="lessonHasVideo(lesson)" class="ch-meta-chip video">
                     <PlayCircle :size="11" /> {{ providerLabel(lessonHasVideo(lesson)!.provider) }}
                   </span>
-                  <span v-else-if="lesson.primaryType === 'VIDEO'" class="ch-meta-chip muted">
+                  <span v-else-if="lessonDocCount(lesson) === 0" class="ch-meta-chip muted">
                     Chưa gắn video
                   </span>
                   <span v-if="lessonDocCount(lesson) > 0" class="ch-meta-chip doc">
@@ -253,9 +263,6 @@ function toggleLessonQuizzes(lessonId: number) {
                       :class="{ rotated: isLessonQuizExpanded(lesson.id) }"
                     />
                   </button>
-                  <span v-if="lesson.durationText" class="ch-meta-chip time">
-                    <Clock3 :size="11" /> {{ lesson.durationText }}
-                  </span>
                 </div>
               </div>
             </div>
@@ -287,6 +294,7 @@ function toggleLessonQuizzes(lessonId: number) {
                   class="ch-icon-btn"
                   title="Chỉnh sửa bài học"
                   aria-label="Chỉnh sửa bài học"
+                  :disabled="busy"
                   @click="emit('editLesson', lesson)"
                 >
                   <Pencil :size="15" />
@@ -296,6 +304,7 @@ function toggleLessonQuizzes(lessonId: number) {
                   class="ch-icon-btn"
                   title="Nhân bản bài học"
                   aria-label="Nhân bản bài học"
+                  :disabled="busy"
                   @click="emit('duplicateLesson', chapter.id, lesson)"
                 >
                   <Copy :size="14" />
@@ -305,7 +314,7 @@ function toggleLessonQuizzes(lessonId: number) {
                   class="ch-icon-btn"
                   title="Đưa bài học lên"
                   aria-label="Đưa bài học lên"
-                  :disabled="lessonIndex === 0 || searchActive"
+                  :disabled="lessonIndex === 0 || searchActive || busy"
                   @click="emit('moveLesson', chapter.id, lesson.id, 'up')"
                 >
                   <ArrowUp :size="14" />
@@ -315,7 +324,7 @@ function toggleLessonQuizzes(lessonId: number) {
                   class="ch-icon-btn"
                   title="Đưa bài học xuống"
                   aria-label="Đưa bài học xuống"
-                  :disabled="lessonIndex === chapter.lessons.length - 1 || searchActive"
+                  :disabled="lessonIndex === chapter.lessons.length - 1 || searchActive || busy"
                   @click="emit('moveLesson', chapter.id, lesson.id, 'down')"
                 >
                   <ArrowDown :size="14" />
@@ -325,6 +334,7 @@ function toggleLessonQuizzes(lessonId: number) {
                   class="ch-icon-btn danger"
                   title="Xóa bài học"
                   aria-label="Xóa bài học"
+                  :disabled="busy"
                   @click="emit('deleteLesson', chapter.id, lesson)"
                 >
                   <Trash2 :size="15" />

@@ -49,10 +49,6 @@ export function isValidHttpUrl(rawUrl: string): boolean {
   }
 }
 
-export function isBlobUrl(rawUrl: string): boolean {
-  return rawUrl.trim().startsWith('blob:')
-}
-
 export function extractFileExtension(fileName: string): string | null {
   const cleaned = fileName.trim().split('?')[0] ?? ''
   const dotIndex = cleaned.lastIndexOf('.')

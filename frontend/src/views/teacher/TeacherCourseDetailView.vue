@@ -55,11 +55,13 @@ const course = computed(() => {
   return store.getCourse(courseId.value)
 })
 
-const totalLessons = computed(() =>
-  Number.isFinite(courseId.value) && courseId.value > 0
-    ? chaptersStore.getLessonCount(courseId.value)
-    : 0,
-)
+const totalLessons = computed(() => {
+  if (!Number.isFinite(courseId.value) || courseId.value <= 0) return 0
+  if (chaptersStore.hasLoaded(courseId.value)) {
+    return chaptersStore.getLessonCount(courseId.value)
+  }
+  return course.value?.lessonCount ?? 0
+})
 
 const hasEnoughLessons = computed(() => totalLessons.value >= MIN_LESSONS_FOR_REVIEW)
 
@@ -161,6 +163,7 @@ watch(
   (id) => {
     if (!Number.isFinite(id) || id <= 0) return
     void store.loadCourseDetail(id)
+    void chaptersStore.loadCourseChapters(id)
     if (!store.categories.length) {
       void store.loadCategories()
     }

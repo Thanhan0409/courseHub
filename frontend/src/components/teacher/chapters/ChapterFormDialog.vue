@@ -8,10 +8,16 @@ const props = withDefaults(
     open: boolean
     chapter?: Chapter | null
     chapterCount?: number
+    submitting?: boolean
+    error?: string
+    fieldErrors?: Record<string, string>
   }>(),
   {
     chapter: null,
     chapterCount: 0,
+    submitting: false,
+    error: '',
+    fieldErrors: () => ({}),
   },
 )
 
@@ -25,6 +31,7 @@ const validationError = ref('')
 
 const isEditMode = computed(() => Boolean(props.chapter))
 const charCount = computed(() => chapterName.value.trim().length)
+const mergedError = computed(() => validationError.value || props.error)
 
 watch(
   () => [props.open, props.chapter?.id] as const,
@@ -36,7 +43,13 @@ watch(
   { immediate: true },
 )
 
+function requestClose() {
+  if (props.submitting) return
+  emit('close')
+}
+
 function handleSubmit() {
+  if (props.submitting) return
   validationError.value = ''
   const trimmed = chapterName.value.trim()
   if (!trimmed) {
@@ -57,8 +70,8 @@ function handleSubmit() {
       v-if="open"
       class="ch-dialog-backdrop"
       role="presentation"
-      @mousedown.self="emit('close')"
-      @keydown.esc="emit('close')"
+      @mousedown.self="requestClose"
+      @keydown.esc="requestClose"
     >
       <section
         class="ch-dialog-panel ch-dialog-sm"
@@ -84,7 +97,13 @@ function handleSubmit() {
               </p>
             </div>
           </div>
-          <button class="ch-dialog-close" type="button" aria-label="Đóng" @click="emit('close')">
+          <button
+            class="ch-dialog-close"
+            type="button"
+            aria-label="Đóng"
+            :disabled="submitting"
+            @click="requestClose"
+          >
             <X :size="18" />
           </button>
         </header>
@@ -103,22 +122,39 @@ function handleSubmit() {
               type="text"
               maxlength="200"
               placeholder="Ví dụ: Chương 1 — Nền tảng và tư duy cốt lõi"
+              :disabled="submitting"
               autofocus
               required
             />
+            <small v-if="fieldErrors.chapterName" class="ch-field-err">
+              {{ fieldErrors.chapterName }}
+            </small>
             <small class="ch-hint">
               Đặt tên ngắn gọn, phản ánh chủ đề chính của các bài học bên trong chương.
             </small>
           </div>
 
-          <p v-if="validationError" class="ch-error-banner" role="alert">
-            {{ validationError }}
+          <p v-if="mergedError" class="ch-error-banner" role="alert">
+            {{ mergedError }}
           </p>
 
           <footer class="ch-dialog-footer">
-            <button class="btn ghost-btn" type="button" @click="emit('close')">Hủy</button>
-            <button class="btn primary-btn" type="submit">
-              {{ isEditMode ? 'Lưu tên chương' : 'Tạo chương' }}
+            <button
+              class="btn ghost-btn"
+              type="button"
+              :disabled="submitting"
+              @click="requestClose"
+            >
+              Hủy
+            </button>
+            <button class="btn primary-btn" type="submit" :disabled="submitting">
+              {{
+                submitting
+                  ? 'Đang lưu...'
+                  : isEditMode
+                    ? 'Lưu tên chương'
+                    : 'Tạo chương'
+              }}
             </button>
           </footer>
         </form>

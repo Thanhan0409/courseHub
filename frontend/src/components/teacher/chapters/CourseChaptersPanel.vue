@@ -2,6 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import {
+  AlertCircle,
   AlertTriangle,
   BookOpen,
   CheckCircle2,
@@ -13,6 +14,7 @@ import {
   ListChecks,
   Lock,
   Plus,
+  RefreshCw,
   Search,
   Trash2,
   Video,
@@ -73,6 +75,9 @@ const lessonDropTargetId = ref<number | null>(null)
 
 const chapters = computed(() => chaptersStore.getChapters(props.courseId))
 const stats = computed(() => chaptersStore.getCourseStats(props.courseId))
+const isLoadingInitial = computed(
+  () => chaptersStore.isLoading(props.courseId) && chapters.value.length === 0,
+)
 const hasEnoughLessons = computed(() => stats.value.lessonCount >= props.minLessonsForReview)
 
 const lessonQuizzesMap = computed<Record<number, QuizItem[]>>(() => {
@@ -105,7 +110,7 @@ const filteredChapters = computed(() => {
         const lessonMatches = `${lesson.lessonName} ${lesson.description}`
           .toLocaleLowerCase('vi')
           .includes(q)
-        const quizMatches = (lessonQuizzesMap.value[lesson.id] ?? []).some((quiz) =>
+        const quizMatches = (lessonQuizzesMap.value[lesson.id] ?? []).some(quiz =>
           quiz.settings.title.toLocaleLowerCase('vi').includes(q),
         )
         return lessonMatches || quizMatches
@@ -126,10 +131,14 @@ const allExpanded = computed(() => {
 
 watch(
   () => props.courseId,
-  () => {
+  (id) => {
     searchQuery.value = ''
     collapsedChapterIds.value = new Set()
+    if (Number.isFinite(id) && id > 0) {
+      void chaptersStore.loadCourseChapters(id)
+    }
   },
+  { immediate: true },
 )
 
 function isChapterExpanded(chapterId: number): boolean {
@@ -157,27 +166,41 @@ function toggleAllChapters() {
 
 function openCreateChapter() {
   if (props.readonly) return
+  chaptersStore.clearError()
   editingChapter.value = null
   chapterDialogOpen.value = true
 }
 
 function openEditChapter(chapter: Chapter) {
   if (props.readonly) return
+  chaptersStore.clearError()
   editingChapter.value = chapter
   chapterDialogOpen.value = true
 }
 
-function handleChapterSubmit(input: ChapterFormInput) {
+function closeChapterDialog() {
+  if (chaptersStore.submitting) return
+  chapterDialogOpen.value = false
+  editingChapter.value = null
+  chaptersStore.clearError()
+}
+
+async function handleChapterSubmit(input: ChapterFormInput) {
   if (editingChapter.value) {
-    chaptersStore.updateChapter(props.courseId, editingChapter.value.id, input)
+    const updated = await chaptersStore.updateChapter(
+      props.courseId,
+      editingChapter.value.id,
+      input,
+    )
+    if (!updated) return
   } else {
-    const created = chaptersStore.createChapter(props.courseId, input)
-    if (created) {
-      const next = new Set(collapsedChapterIds.value)
-      next.delete(created.id)
-      collapsedChapterIds.value = next
-    }
+    const created = await chaptersStore.createChapter(props.courseId, input)
+    if (!created) return
+    const next = new Set(collapsedChapterIds.value)
+    next.delete(created.id)
+    collapsedChapterIds.value = next
   }
+
   chapterDialogOpen.value = false
   editingChapter.value = null
 }
@@ -189,6 +212,7 @@ function openCreateLesson(chapterId?: number) {
     openCreateChapter()
     return
   }
+  chaptersStore.clearError()
   editingLesson.value = null
   defaultLessonChapterId.value = resolvedChapterId
   lessonDialogOpen.value = true
@@ -196,30 +220,39 @@ function openCreateLesson(chapterId?: number) {
 
 function openEditLesson(lesson: Lesson) {
   if (props.readonly) return
+  chaptersStore.clearError()
   editingLesson.value = lesson
   defaultLessonChapterId.value = lesson.chapterId
   lessonDialogOpen.value = true
 }
 
-function handleLessonSubmit(input: LessonFormInput) {
+function closeLessonDialog() {
+  if (chaptersStore.submitting) return
+  lessonDialogOpen.value = false
+  editingLesson.value = null
+  chaptersStore.clearError()
+}
+
+async function handleLessonSubmit(input: LessonFormInput) {
   if (editingLesson.value) {
-    const updated = chaptersStore.updateLesson(props.courseId, editingLesson.value.id, input)
-    if (updated) {
-      quizStore.syncLessonQuizMetadata(props.courseId, updated.id, updated.lessonName)
-    }
+    const updated = await chaptersStore.updateLesson(props.courseId, editingLesson.value.id, input)
+    if (!updated) return
+    quizStore.syncLessonQuizMetadata(props.courseId, updated.id, updated.lessonName)
   } else {
-    chaptersStore.createLesson(props.courseId, input)
+    const created = await chaptersStore.createLesson(props.courseId, input)
+    if (!created) return
     const next = new Set(collapsedChapterIds.value)
-    next.delete(input.chapterId)
+    next.delete(created.chapterId)
     collapsedChapterIds.value = next
   }
+
   lessonDialogOpen.value = false
   editingLesson.value = null
 }
 
-function handleDuplicateLesson(chapterId: number, lesson: Lesson) {
-  if (props.readonly) return
-  chaptersStore.duplicateLesson(props.courseId, chapterId, lesson.id)
+async function handleDuplicateLesson(chapterId: number, lesson: Lesson) {
+  if (props.readonly || chaptersStore.submitting) return
+  await chaptersStore.duplicateLesson(props.courseId, chapterId, lesson.id)
 }
 
 function handleCreateQuiz(lesson: Lesson) {
@@ -273,11 +306,13 @@ function handlePreviewQuiz(quiz: QuizItem, lesson: Lesson) {
 
 function requestDeleteChapter(chapter: Chapter) {
   if (props.readonly) return
+  chaptersStore.clearError()
   deleteTarget.value = { kind: 'chapter', chapter }
 }
 
 function requestDeleteLesson(chapterId: number, lesson: Lesson) {
   if (props.readonly) return
+  chaptersStore.clearError()
   deleteTarget.value = { kind: 'lesson', chapterId, lesson }
 }
 
@@ -286,37 +321,47 @@ function requestDeleteQuiz(quiz: QuizItem) {
   deleteTarget.value = { kind: 'quiz', quiz }
 }
 
-function confirmDelete() {
-  if (!deleteTarget.value) return
+function closeDeleteDialog() {
+  if (chaptersStore.submitting) return
+  deleteTarget.value = null
+  chaptersStore.clearError()
+}
+
+async function confirmDelete() {
+  if (!deleteTarget.value || chaptersStore.submitting) return
+
   if (deleteTarget.value.kind === 'chapter') {
-    const lessonIds = deleteTarget.value.chapter.lessons.map((lesson) => lesson.id)
-    chaptersStore.deleteChapter(props.courseId, deleteTarget.value.chapter.id)
+    const lessonIds = deleteTarget.value.chapter.lessons.map(lesson => lesson.id)
+    const deleted = await chaptersStore.deleteChapter(props.courseId, deleteTarget.value.chapter.id)
+    if (!deleted) return
     quizStore.deleteQuizzesByLessons(props.courseId, lessonIds)
   } else if (deleteTarget.value.kind === 'lesson') {
-    chaptersStore.deleteLesson(
+    const deleted = await chaptersStore.deleteLesson(
       props.courseId,
       deleteTarget.value.chapterId,
       deleteTarget.value.lesson.id,
     )
+    if (!deleted) return
     quizStore.deleteQuizzesByLesson(props.courseId, deleteTarget.value.lesson.id)
   } else {
     quizStore.deleteQuiz(deleteTarget.value.quiz.id)
   }
+
   deleteTarget.value = null
 }
 
-function handleMoveChapter(chapterId: number, direction: 'up' | 'down') {
-  if (props.readonly || isSearchActive.value) return
-  chaptersStore.moveChapter(props.courseId, chapterId, direction)
+async function handleMoveChapter(chapterId: number, direction: 'up' | 'down') {
+  if (props.readonly || isSearchActive.value || chaptersStore.submitting) return
+  await chaptersStore.moveChapter(props.courseId, chapterId, direction)
 }
 
-function handleMoveLesson(chapterId: number, lessonId: number, direction: 'up' | 'down') {
-  if (props.readonly || isSearchActive.value) return
-  chaptersStore.moveLesson(props.courseId, chapterId, lessonId, direction)
+async function handleMoveLesson(chapterId: number, lessonId: number, direction: 'up' | 'down') {
+  if (props.readonly || isSearchActive.value || chaptersStore.submitting) return
+  await chaptersStore.moveLesson(props.courseId, chapterId, lessonId, direction)
 }
 
 function onChapterDragStart(chapterIndex: number, event: DragEvent) {
-  if (props.readonly || isSearchActive.value) return
+  if (props.readonly || isSearchActive.value || chaptersStore.submitting) return
   dragPayload.value = { kind: 'chapter', chapterIndex }
   if (event.dataTransfer) {
     event.dataTransfer.effectAllowed = 'move'
@@ -329,15 +374,16 @@ function onChapterDragOver(chapterIndex: number) {
   chapterDropIndex.value = chapterIndex
 }
 
-function onChapterDrop(targetIndex: number) {
-  if (dragPayload.value?.kind === 'chapter') {
-    chaptersStore.reorderChapters(props.courseId, dragPayload.value.chapterIndex, targetIndex)
-  }
+async function onChapterDrop(targetIndex: number) {
+  const payload = dragPayload.value
   resetDragState()
+  if (payload?.kind === 'chapter') {
+    await chaptersStore.reorderChapters(props.courseId, payload.chapterIndex, targetIndex)
+  }
 }
 
 function onLessonDragStart(chapterId: number, lessonId: number, event: DragEvent) {
-  if (props.readonly || isSearchActive.value) return
+  if (props.readonly || isSearchActive.value || chaptersStore.submitting) return
   dragPayload.value = { kind: 'lesson', fromChapterId: chapterId, lessonId }
   if (event.dataTransfer) {
     event.dataTransfer.effectAllowed = 'move'
@@ -350,17 +396,18 @@ function onLessonDragOver(_chapterId: number, lessonId: number | null) {
   lessonDropTargetId.value = lessonId
 }
 
-function onLessonDrop(targetChapterId: number, targetIndex: number) {
-  if (dragPayload.value?.kind === 'lesson') {
-    chaptersStore.reorderLesson(
+async function onLessonDrop(targetChapterId: number, targetIndex: number) {
+  const payload = dragPayload.value
+  resetDragState()
+  if (payload?.kind === 'lesson') {
+    await chaptersStore.reorderLesson(
       props.courseId,
-      dragPayload.value.fromChapterId,
-      dragPayload.value.lessonId,
+      payload.fromChapterId,
+      payload.lessonId,
       targetChapterId,
       targetIndex,
     )
   }
-  resetDragState()
 }
 
 function resetDragState() {
@@ -384,14 +431,35 @@ function resetDragState() {
           v-if="chapters.length > 0"
           type="button"
           class="btn btn-outline-brand"
+          :disabled="chaptersStore.submitting"
           @click="openCreateLesson()"
         >
           <Plus :size="16" /> Thêm bài học
         </button>
-        <button type="button" class="btn btn-brand" @click="openCreateChapter">
+        <button
+          type="button"
+          class="btn btn-brand"
+          :disabled="chaptersStore.submitting"
+          @click="openCreateChapter"
+        >
           <FolderPlus :size="16" /> Thêm chương mới
         </button>
       </div>
+    </div>
+
+    <div
+      v-if="chaptersStore.error && !chapterDialogOpen && !lessonDialogOpen && !deleteTarget"
+      class="status-banner"
+      role="alert"
+    >
+      <div><AlertCircle :size="17" /> <span>{{ chaptersStore.error }}</span></div>
+      <button
+        class="btn ghost-btn"
+        type="button"
+        @click="chaptersStore.loadCourseChapters(courseId, true)"
+      >
+        Thử lại
+      </button>
     </div>
 
     <div v-if="readonly" class="ch-readonly-banner" role="status">
@@ -402,7 +470,7 @@ function resetDragState() {
       </div>
     </div>
 
-    <div v-else-if="!hasEnoughLessons" class="warning-banner" role="status">
+    <div v-else-if="!isLoadingInitial && !hasEnoughLessons" class="warning-banner" role="status">
       <AlertTriangle :size="18" />
       <div>
         <strong>Chưa đủ số bài học tối thiểu ({{ stats.lessonCount }}/{{ minLessonsForReview }})</strong>
@@ -412,7 +480,7 @@ function resetDragState() {
       </div>
     </div>
 
-    <div v-else class="ch-ready-banner" role="status">
+    <div v-else-if="!isLoadingInitial" class="ch-ready-banner" role="status">
       <CheckCircle2 :size="18" />
       <div>
         <strong>Đã đủ số lượng bài học tối thiểu ({{ stats.lessonCount }} bài học)</strong>
@@ -490,14 +558,23 @@ function resetDragState() {
       </button>
     </div>
 
+    <!-- Loading state -->
+    <div v-if="isLoadingInitial" class="ch-empty-state">
+      <div class="ch-empty-icon">
+        <RefreshCw :size="26" class="spinning" />
+      </div>
+      <h3>Đang tải cấu trúc chương &amp; bài học...</h3>
+      <p>Hệ thống đang đồng bộ danh sách chương, bài học và tài nguyên từ máy chủ.</p>
+    </div>
+
     <!-- Empty state -->
-    <div v-if="chapters.length === 0" class="ch-empty-state">
+    <div v-else-if="chapters.length === 0" class="ch-empty-state">
       <div class="ch-empty-icon">
         <Layers :size="28" />
       </div>
       <h3>Bắt đầu xây dựng nội dung khóa học</h3>
       <p>
-        Tạo chương học đầu tiên, sau đó thêm bài học kèm video (YouTube, tải tệp hoặc liên kết ngoài) và tài liệu đính kèm cho học viên.
+        Tạo chương học đầu tiên, sau đó thêm bài học kèm video (YouTube, tải lên Cloudinary hoặc liên kết ngoài) và tài liệu đính kèm cho học viên.
       </p>
       <button
         v-if="!readonly"
@@ -529,6 +606,7 @@ function resetDragState() {
         :total-chapters="filteredChapters.length"
         :expanded="isChapterExpanded(chapter.id)"
         :readonly="readonly"
+        :busy="chaptersStore.submitting"
         :search-active="isSearchActive"
         :is-chapter-drop-target="chapterDropIndex === index"
         :lesson-drop-target-id="lessonDropTargetId"
@@ -561,16 +639,23 @@ function resetDragState() {
       :open="chapterDialogOpen"
       :chapter="editingChapter"
       :chapter-count="chapters.length"
-      @close="chapterDialogOpen = false; editingChapter = null"
+      :submitting="chaptersStore.submitting"
+      :error="chaptersStore.error"
+      :field-errors="chaptersStore.fieldErrors"
+      @close="closeChapterDialog"
       @submit="handleChapterSubmit"
     />
 
     <LessonFormDialog
       :open="lessonDialogOpen"
+      :course-id="courseId"
       :chapters="chapters"
       :default-chapter-id="defaultLessonChapterId"
       :lesson="editingLesson"
-      @close="lessonDialogOpen = false; editingLesson = null"
+      :submitting="chaptersStore.submitting"
+      :error="chaptersStore.error"
+      :field-errors="chaptersStore.fieldErrors"
+      @close="closeLessonDialog"
       @submit="handleLessonSubmit"
     />
 
@@ -579,7 +664,7 @@ function resetDragState() {
         v-if="deleteTarget"
         class="dialog-backdrop"
         role="presentation"
-        @mousedown.self="deleteTarget = null"
+        @mousedown.self="closeDeleteDialog"
       >
         <div class="dialog-card" role="alertdialog" aria-modal="true" aria-labelledby="ch-delete-title">
           <div class="dialog-icon danger">
@@ -611,9 +696,26 @@ function resetDragState() {
             </template>
             sẽ bị xóa khỏi bài học này.
           </p>
+          <p v-if="chaptersStore.error" class="ch-error-banner" role="alert">
+            {{ chaptersStore.error }}
+          </p>
           <div class="dialog-actions">
-            <button type="button" class="btn ghost-btn" @click="deleteTarget = null">Hủy</button>
-            <button type="button" class="btn danger-btn" @click="confirmDelete">Xác nhận xóa</button>
+            <button
+              type="button"
+              class="btn ghost-btn"
+              :disabled="chaptersStore.submitting"
+              @click="closeDeleteDialog"
+            >
+              Hủy
+            </button>
+            <button
+              type="button"
+              class="btn danger-btn"
+              :disabled="chaptersStore.submitting"
+              @click="confirmDelete"
+            >
+              {{ chaptersStore.submitting ? 'Đang xóa...' : 'Xác nhận xóa' }}
+            </button>
           </div>
         </div>
       </div>

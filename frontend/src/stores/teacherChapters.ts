@@ -1,185 +1,177 @@
 import { ref } from 'vue'
 import { defineStore } from 'pinia'
+import { ApiClientError } from '../api/httpClient'
 import type {
   Chapter,
   ChapterFormInput,
+  CloudinaryUploadPurpose,
+  CourseChaptersData,
   CourseChapterStats,
   Lesson,
   LessonFormInput,
-  LessonResource,
-  LessonResourceInput,
   LocatedLesson,
+  UploadedCloudinaryAsset,
 } from '../models/chapter'
-import { isBlobUrl } from '../utils/lessonMedia'
+import { chapterService } from '../services/chapterService'
+import { cloudinaryUploadService } from '../services/cloudinaryUploadService'
+import { useAuthStore } from './auth'
+import { useTeacherCoursesStore } from './teacherCourses'
 
-const STORAGE_KEY = 'coursehub.teacher.chapters.v1'
-
-interface PersistedState {
-  nextId: number
-  chaptersByCourse: Record<string, Chapter[]>
+const EMPTY_STATS: CourseChapterStats = {
+  chapterCount: 0,
+  lessonCount: 0,
+  videoCount: 0,
+  documentCount: 0,
+  previewCount: 0,
 }
 
-function createInitialState(): PersistedState {
-  if (typeof window === 'undefined') {
-    return { nextId: 1000, chaptersByCourse: {} }
+function computeStats(chapters: Chapter[]): CourseChapterStats {
+  let lessonCount = 0
+  let videoCount = 0
+  let documentCount = 0
+  let previewCount = 0
+
+  for (const chapter of chapters) {
+    for (const lesson of chapter.lessons) {
+      lessonCount += 1
+      if (lesson.isPreview) previewCount += 1
+      for (const resource of lesson.resources) {
+        if (resource.mediaKind === 'VIDEO') videoCount += 1
+        if (resource.mediaKind === 'DOCUMENT') documentCount += 1
+      }
+    }
   }
 
-  try {
-    const raw = window.localStorage.getItem(STORAGE_KEY)
-    if (!raw) return { nextId: 1000, chaptersByCourse: {} }
-    const parsed = JSON.parse(raw) as Partial<PersistedState>
-    if (!parsed || typeof parsed !== 'object' || !parsed.chaptersByCourse) {
-      return { nextId: 1000, chaptersByCourse: {} }
-    }
-
-    const sanitizedByCourse: Record<string, Chapter[]> = {}
-    for (const [courseKey, list] of Object.entries(parsed.chaptersByCourse)) {
-      if (!Array.isArray(list)) continue
-      sanitizedByCourse[courseKey] = list.map((chapter, chapterIdx) => ({
-        ...chapter,
-        displayOrder: Number.isFinite(chapter.displayOrder) ? chapter.displayOrder : chapterIdx,
-        lessons: Array.isArray(chapter.lessons)
-          ? chapter.lessons.map((lesson, lessonIdx) => ({
-              ...lesson,
-              displayOrder: Number.isFinite(lesson.displayOrder) ? lesson.displayOrder : lessonIdx,
-              objectives: Array.isArray(lesson.objectives) ? lesson.objectives : [],
-              resources: Array.isArray(lesson.resources)
-                ? lesson.resources.map(resource => ({
-                    ...resource,
-                    // Blob URLs expire on reload; clear stale blob URL while preserving file metadata.
-                    sourceUrl: isBlobUrl(resource.sourceUrl) ? '' : resource.sourceUrl,
-                  }))
-                : [],
-            }))
-          : [],
-      }))
-    }
-
-    return {
-      nextId: typeof parsed.nextId === 'number' && parsed.nextId >= 1000 ? parsed.nextId : 1000,
-      chaptersByCourse: sanitizedByCourse,
-    }
-  } catch {
-    return { nextId: 1000, chaptersByCourse: {} }
+  return {
+    chapterCount: chapters.length,
+    lessonCount,
+    videoCount,
+    documentCount,
+    previewCount,
   }
+}
+
+function normalizeOrders(chapters: Chapter[]): Chapter[] {
+  return chapters.map((chapter, chapterIndex) => ({
+    ...chapter,
+    displayOrder: chapterIndex,
+    lessons: chapter.lessons.map((lesson, lessonIndex) => ({
+      ...lesson,
+      chapterId: chapter.id,
+      displayOrder: lessonIndex,
+    })),
+  }))
+}
+
+function formatBackendError(cause: ApiClientError): string {
+  if (cause.code === 'CLOUDINARY_NOT_CONFIGURED') {
+    return 'Cloudinary chưa được cấu hình ở máy chủ (thiếu CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY hoặc CLOUDINARY_API_SECRET trong backend/.env).'
+  }
+  if (cause.code === 'INVALID_COURSE_STATE') {
+    return 'Không thể chỉnh sửa nội dung khi khóa học đang chờ quản trị viên kiểm duyệt.'
+  }
+  if (cause.code === 'CHAPTER_NOT_FOUND') {
+    return 'Không tìm thấy chương học tương ứng.'
+  }
+  if (cause.code === 'LESSON_NOT_FOUND') {
+    return 'Không tìm thấy bài học tương ứng.'
+  }
+  return cause.message
 }
 
 export const useTeacherChaptersStore = defineStore('teacherChapters', () => {
-  const initial = createInitialState()
-  const nextId = ref<number>(initial.nextId)
-  const chaptersByCourse = ref<Record<string, Chapter[]>>(initial.chaptersByCourse)
+  const chaptersByCourse = ref<Record<string, Chapter[]>>({})
+  const statsByCourse = ref<Record<string, CourseChapterStats>>({})
+  const loadedCourseIds = ref<Record<string, boolean>>({})
+  const loadingCourseIds = ref<Record<string, boolean>>({})
+  const submitting = ref(false)
+
   const error = ref('')
+  const errorCode = ref('')
+  const fieldErrors = ref<Record<string, string>>({})
 
-  // Runtime-only map for local File preview Object URLs (not persisted to localStorage).
-  const runtimeBlobUrls = new Map<number, string>()
-
-  function allocateId(): number {
-    nextId.value += 1
-    return nextId.value
-  }
-
-  function persist() {
-    if (typeof window === 'undefined') return
-    try {
-      const serializableByCourse: Record<string, Chapter[]> = {}
-      for (const [courseKey, chapters] of Object.entries(chaptersByCourse.value)) {
-        serializableByCourse[courseKey] = chapters.map(chapter => ({
-          ...chapter,
-          lessons: chapter.lessons.map(lesson => ({
-            ...lesson,
-            resources: lesson.resources.map(resource => ({
-              ...resource,
-              sourceUrl: isBlobUrl(resource.sourceUrl) ? '' : resource.sourceUrl,
-            })),
-          })),
-        }))
-      }
-      const payload: PersistedState = {
-        nextId: nextId.value,
-        chaptersByCourse: serializableByCourse,
-      }
-      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(payload))
-    } catch {
-      // Ignore storage quota errors in preview persistence mode.
-    }
-  }
-
-  function clearError() {
-    error.value = ''
-  }
+  const loadSequenceByCourse = new Map<string, number>()
 
   function keyOf(courseId: number): string {
     return String(courseId)
   }
 
-  function normalizeOrders(chapters: Chapter[]): Chapter[] {
-    return chapters.map((chapter, chapterIndex) => ({
-      ...chapter,
-      displayOrder: chapterIndex,
-      lessons: chapter.lessons.map((lesson, lessonIndex) => ({
-        ...lesson,
-        chapterId: chapter.id,
-        displayOrder: lessonIndex,
-      })),
-    }))
+  function clearError() {
+    error.value = ''
+    errorCode.value = ''
+    fieldErrors.value = {}
   }
 
-  function setCourseChapters(courseId: number, chapters: Chapter[]) {
+  function setError(cause: unknown) {
+    if (cause instanceof ApiClientError) {
+      error.value = formatBackendError(cause)
+      errorCode.value = cause.code
+      fieldErrors.value = cause.fieldErrors
+      return
+    }
+    error.value = 'Đã xảy ra lỗi. Vui lòng thử lại.'
+    errorCode.value = 'UNKNOWN_ERROR'
+    fieldErrors.value = {}
+  }
+
+  async function requireAccessToken(): Promise<string | null> {
+    const auth = useAuthStore()
+    const valid = await auth.ensureValidSession()
+    if (!valid || !auth.accessToken) {
+      error.value = 'Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.'
+      errorCode.value = 'UNAUTHORIZED'
+      return null
+    }
+    return auth.accessToken
+  }
+
+  function applyCourseChapters(courseId: number, chapters: Chapter[], stats?: CourseChapterStats) {
+    const key = keyOf(courseId)
+    const normalized = normalizeOrders(chapters)
+    const nextStats = stats ?? computeStats(normalized)
+
     chaptersByCourse.value = {
       ...chaptersByCourse.value,
-      [keyOf(courseId)]: normalizeOrders(chapters),
+      [key]: normalized,
     }
-    persist()
+    statsByCourse.value = {
+      ...statsByCourse.value,
+      [key]: nextStats,
+    }
+    loadedCourseIds.value = {
+      ...loadedCourseIds.value,
+      [key]: true,
+    }
+
+    const coursesStore = useTeacherCoursesStore()
+    coursesStore.setCourseLessonCount(courseId, nextStats.lessonCount)
+  }
+
+  function hasLoaded(courseId: number): boolean {
+    if (!Number.isFinite(courseId) || courseId <= 0) return false
+    return Boolean(loadedCourseIds.value[keyOf(courseId)])
+  }
+
+  function isLoading(courseId: number): boolean {
+    if (!Number.isFinite(courseId) || courseId <= 0) return false
+    return Boolean(loadingCourseIds.value[keyOf(courseId)])
   }
 
   function getChapters(courseId: number): Chapter[] {
     if (!Number.isFinite(courseId) || courseId <= 0) return []
-    const list = chaptersByCourse.value[keyOf(courseId)] ?? []
-    return list.map(chapter => ({
-      ...chapter,
-      lessons: chapter.lessons.map(lesson => ({
-        ...lesson,
-        resources: lesson.resources.map(resource => {
-          const liveBlob = runtimeBlobUrls.get(resource.id)
-          if (liveBlob && !resource.sourceUrl) {
-            return { ...resource, sourceUrl: liveBlob }
-          }
-          return resource
-        }),
-      })),
-    }))
+    return chaptersByCourse.value[keyOf(courseId)] ?? []
   }
 
   function getLessonCount(courseId: number): number {
-    const list = chaptersByCourse.value[keyOf(courseId)] ?? []
-    return list.reduce((sum, chapter) => sum + chapter.lessons.length, 0)
+    if (!Number.isFinite(courseId) || courseId <= 0) return 0
+    const stats = statsByCourse.value[keyOf(courseId)]
+    if (stats) return stats.lessonCount
+    return getChapters(courseId).reduce((sum, chapter) => sum + chapter.lessons.length, 0)
   }
 
   function getCourseStats(courseId: number): CourseChapterStats {
-    const chapters = chaptersByCourse.value[keyOf(courseId)] ?? []
-    let lessonCount = 0
-    let videoCount = 0
-    let documentCount = 0
-    let previewCount = 0
-
-    for (const chapter of chapters) {
-      for (const lesson of chapter.lessons) {
-        lessonCount += 1
-        if (lesson.isPreview) previewCount += 1
-        for (const resource of lesson.resources) {
-          if (resource.mediaKind === 'VIDEO') videoCount += 1
-          if (resource.mediaKind === 'DOCUMENT') documentCount += 1
-        }
-      }
-    }
-
-    return {
-      chapterCount: chapters.length,
-      lessonCount,
-      videoCount,
-      documentCount,
-      previewCount,
-    }
+    if (!Number.isFinite(courseId) || courseId <= 0) return { ...EMPTY_STATS }
+    return statsByCourse.value[keyOf(courseId)] ?? computeStats(getChapters(courseId))
   }
 
   function findLesson(courseId: number, lessonId: number): LocatedLesson | null {
@@ -199,100 +191,128 @@ export const useTeacherChaptersStore = defineStore('teacherChapters', () => {
     return null
   }
 
-  function buildResources(lessonId: number, inputs: LessonResourceInput[]): LessonResource[] {
-    return inputs.map((item) => {
-      const id = item.id && item.id > 0 ? item.id : allocateId()
-      const trimmedUrl = item.sourceUrl.trim()
-      if (isBlobUrl(trimmedUrl)) {
-        runtimeBlobUrls.set(id, trimmedUrl)
-      }
+  async function loadCourseChapters(
+    courseId: number,
+    force = false,
+  ): Promise<CourseChaptersData | null> {
+    if (!Number.isFinite(courseId) || courseId <= 0) return null
+    const key = keyOf(courseId)
+    if (!force && loadedCourseIds.value[key]) {
       return {
-        id,
-        lessonId,
-        mediaKind: item.mediaKind,
-        provider: item.provider,
-        providerAssetId: item.providerAssetId ?? null,
-        providerPublicId: item.providerPublicId ?? null,
-        sourceUrl: trimmedUrl,
-        fileName: item.fileName.trim(),
-        fileFormat: item.fileFormat ?? null,
-        fileSizeBytes: item.fileSizeBytes ?? null,
+        courseId,
+        stats: getCourseStats(courseId),
+        chapters: getChapters(courseId),
       }
-    })
-  }
+    }
 
-  function createChapter(courseId: number, input: ChapterFormInput): Chapter | null {
     clearError()
-    const name = input.chapterName.trim()
-    if (!name) {
-      error.value = 'Vui lòng nhập tên chương học.'
-      return null
-    }
-    if (name.length > 200) {
-      error.value = 'Tên chương học không được vượt quá 200 ký tự.'
-      return null
-    }
+    const accessToken = await requireAccessToken()
+    if (!accessToken) return null
 
-    const now = new Date().toISOString()
-    const existing = chaptersByCourse.value[keyOf(courseId)] ?? []
-    const created: Chapter = {
-      id: allocateId(),
-      courseId,
-      chapterName: name,
-      displayOrder: existing.length,
-      lessons: [],
-      createdAt: now,
-      updatedAt: now,
-    }
+    const requestSeq = (loadSequenceByCourse.get(key) ?? 0) + 1
+    loadSequenceByCourse.set(key, requestSeq)
+    loadingCourseIds.value = { ...loadingCourseIds.value, [key]: true }
 
-    setCourseChapters(courseId, [...existing, created])
-    return created
-  }
+    try {
+      const data = await chapterService.getCourseChapters(courseId, accessToken)
+      if (loadSequenceByCourse.get(key) !== requestSeq) return data
 
-  function updateChapter(courseId: number, chapterId: number, input: ChapterFormInput): Chapter | null {
-    clearError()
-    const name = input.chapterName.trim()
-    if (!name) {
-      error.value = 'Vui lòng nhập tên chương học.'
-      return null
-    }
-    if (name.length > 200) {
-      error.value = 'Tên chương học không được vượt quá 200 ký tự.'
-      return null
-    }
-
-    const existing = chaptersByCourse.value[keyOf(courseId)] ?? []
-    let updatedChapter: Chapter | null = null
-    const nextList = existing.map((chapter) => {
-      if (chapter.id !== chapterId) return chapter
-      updatedChapter = {
-        ...chapter,
-        chapterName: name,
-        updatedAt: new Date().toISOString(),
+      applyCourseChapters(courseId, data.chapters, data.stats)
+      return data
+    } catch (cause) {
+      if (loadSequenceByCourse.get(key) === requestSeq) {
+        setError(cause)
       }
-      return updatedChapter
-    })
-
-    if (!updatedChapter) {
-      error.value = 'Không tìm thấy chương học cần cập nhật.'
       return null
+    } finally {
+      if (loadSequenceByCourse.get(key) === requestSeq) {
+        loadingCourseIds.value = { ...loadingCourseIds.value, [key]: false }
+      }
     }
-
-    setCourseChapters(courseId, nextList)
-    return updatedChapter
   }
 
-  function deleteChapter(courseId: number, chapterId: number): boolean {
+  async function createChapter(
+    courseId: number,
+    input: ChapterFormInput,
+  ): Promise<Chapter | null> {
     clearError()
-    const existing = chaptersByCourse.value[keyOf(courseId)] ?? []
-    const nextList = existing.filter(chapter => chapter.id !== chapterId)
-    if (nextList.length === existing.length) return false
-    setCourseChapters(courseId, nextList)
-    return true
+    const accessToken = await requireAccessToken()
+    if (!accessToken) return null
+
+    submitting.value = true
+    try {
+      const created = await chapterService.createChapter(courseId, input, accessToken)
+      const existing = getChapters(courseId)
+      applyCourseChapters(courseId, [...existing, created])
+      return created
+    } catch (cause) {
+      setError(cause)
+      return null
+    } finally {
+      submitting.value = false
+    }
   }
 
-  function reorderChapters(courseId: number, fromIndex: number, toIndex: number): boolean {
-    const existing = chaptersByCourse.value[keyOf(courseId)] ?? []
+  async function updateChapter(
+    courseId: number,
+    chapterId: number,
+    input: ChapterFormInput,
+  ): Promise<Chapter | null> {
+    clearError()
+    const accessToken = await requireAccessToken()
+    if (!accessToken) return null
+
+    submitting.value = true
+    try {
+      const updated = await chapterService.updateChapter(courseId, chapterId, input, accessToken)
+      const existing = getChapters(courseId)
+      const nextList = existing.map(chapter =>
+        chapter.id === chapterId
+          ? {
+              ...updated,
+              lessons: updated.lessons.length > 0 ? updated.lessons : chapter.lessons,
+            }
+          : chapter,
+      )
+      applyCourseChapters(courseId, nextList)
+      return updated
+    } catch (cause) {
+      setError(cause)
+      return null
+    } finally {
+      submitting.value = false
+    }
+  }
+
+  async function deleteChapter(courseId: number, chapterId: number): Promise<boolean> {
+    clearError()
+    const accessToken = await requireAccessToken()
+    if (!accessToken) return false
+
+    submitting.value = true
+    try {
+      await chapterService.deleteChapter(courseId, chapterId, accessToken)
+      const existing = getChapters(courseId)
+      applyCourseChapters(
+        courseId,
+        existing.filter(chapter => chapter.id !== chapterId),
+      )
+      return true
+    } catch (cause) {
+      setError(cause)
+      return false
+    } finally {
+      submitting.value = false
+    }
+  }
+
+  async function reorderChapters(
+    courseId: number,
+    fromIndex: number,
+    toIndex: number,
+  ): Promise<boolean> {
+    clearError()
+    const existing = getChapters(courseId)
     if (
       fromIndex < 0 ||
       toIndex < 0 ||
@@ -302,235 +322,190 @@ export const useTeacherChaptersStore = defineStore('teacherChapters', () => {
     ) {
       return false
     }
+
+    const accessToken = await requireAccessToken()
+    if (!accessToken) return false
+
     const copy = [...existing]
     const [moved] = copy.splice(fromIndex, 1)
     if (!moved) return false
     copy.splice(toIndex, 0, moved)
-    setCourseChapters(courseId, copy)
-    return true
+
+    // Optimistic reorder for responsive drag-and-drop; rollback on API error.
+    applyCourseChapters(courseId, copy)
+
+    submitting.value = true
+    try {
+      const result = await chapterService.reorderChapters(
+        courseId,
+        copy.map(chapter => chapter.id),
+        accessToken,
+      )
+      applyCourseChapters(courseId, result.chapters, result.stats)
+      return true
+    } catch (cause) {
+      applyCourseChapters(courseId, existing)
+      setError(cause)
+      return false
+    } finally {
+      submitting.value = false
+    }
   }
 
-  function moveChapter(courseId: number, chapterId: number, direction: 'up' | 'down'): boolean {
-    const existing = chaptersByCourse.value[keyOf(courseId)] ?? []
+  async function moveChapter(
+    courseId: number,
+    chapterId: number,
+    direction: 'up' | 'down',
+  ): Promise<boolean> {
+    const existing = getChapters(courseId)
     const index = existing.findIndex(chapter => chapter.id === chapterId)
     if (index < 0) return false
     const target = direction === 'up' ? index - 1 : index + 1
     return reorderChapters(courseId, index, target)
   }
 
-  function createLesson(courseId: number, input: LessonFormInput): Lesson | null {
+  async function createLesson(courseId: number, input: LessonFormInput): Promise<Lesson | null> {
     clearError()
-    const name = input.lessonName.trim()
-    if (!name) {
-      error.value = 'Vui lòng nhập tên bài học.'
+    const accessToken = await requireAccessToken()
+    if (!accessToken) return null
+
+    submitting.value = true
+    try {
+      const created = await chapterService.createLesson(courseId, input, accessToken)
+      const existing = getChapters(courseId)
+      const nextList = existing.map(chapter =>
+        chapter.id === created.chapterId
+          ? { ...chapter, lessons: [...chapter.lessons, created], updatedAt: created.updatedAt }
+          : chapter,
+      )
+      applyCourseChapters(courseId, nextList)
+      return created
+    } catch (cause) {
+      setError(cause)
       return null
+    } finally {
+      submitting.value = false
     }
-    if (name.length > 200) {
-      error.value = 'Tên bài học không được vượt quá 200 ký tự.'
-      return null
-    }
-
-    const existing = chaptersByCourse.value[keyOf(courseId)] ?? []
-    const targetChapter = existing.find(chapter => chapter.id === input.chapterId)
-    if (!targetChapter) {
-      error.value = 'Không tìm thấy chương học để thêm bài học.'
-      return null
-    }
-
-    const now = new Date().toISOString()
-    const lessonId = allocateId()
-    const resourceInputs: LessonResourceInput[] = [
-      ...(input.videoResource ? [input.videoResource] : []),
-      ...input.documentResources,
-    ]
-
-    const created: Lesson = {
-      id: lessonId,
-      chapterId: targetChapter.id,
-      lessonName: name,
-      displayOrder: targetChapter.lessons.length,
-      description: input.description.trim(),
-      objectives: input.objectives.map(item => item.trim()).filter(Boolean),
-      primaryType: input.primaryType,
-      durationText: input.durationText.trim(),
-      isPreview: input.isPreview,
-      resources: buildResources(lessonId, resourceInputs),
-      createdAt: now,
-      updatedAt: now,
-    }
-
-    const nextList = existing.map(chapter =>
-      chapter.id === targetChapter.id
-        ? { ...chapter, lessons: [...chapter.lessons, created], updatedAt: now }
-        : chapter,
-    )
-    setCourseChapters(courseId, nextList)
-    return created
   }
 
-  function updateLesson(courseId: number, lessonId: number, input: LessonFormInput): Lesson | null {
+  async function updateLesson(
+    courseId: number,
+    lessonId: number,
+    input: LessonFormInput,
+  ): Promise<Lesson | null> {
     clearError()
-    const name = input.lessonName.trim()
-    if (!name) {
-      error.value = 'Vui lòng nhập tên bài học.'
-      return null
-    }
-    if (name.length > 200) {
-      error.value = 'Tên bài học không được vượt quá 200 ký tự.'
-      return null
-    }
+    const accessToken = await requireAccessToken()
+    if (!accessToken) return null
 
-    const existing = chaptersByCourse.value[keyOf(courseId)] ?? []
-    const sourceChapter = existing.find(chapter => chapter.lessons.some(lesson => lesson.id === lessonId))
-    const targetChapter = existing.find(chapter => chapter.id === input.chapterId)
-    if (!sourceChapter || !targetChapter) {
-      error.value = 'Không tìm thấy bài học hoặc chương học đích.'
-      return null
-    }
+    submitting.value = true
+    try {
+      const updated = await chapterService.updateLesson(courseId, lessonId, input, accessToken)
+      const existing = getChapters(courseId)
+      const sourceChapter = existing.find(chapter =>
+        chapter.lessons.some(lesson => lesson.id === lessonId),
+      )
 
-    const currentLesson = sourceChapter.lessons.find(lesson => lesson.id === lessonId)
-    if (!currentLesson) return null
-
-    const now = new Date().toISOString()
-    const resourceInputs: LessonResourceInput[] = [
-      ...(input.videoResource ? [input.videoResource] : []),
-      ...input.documentResources,
-    ]
-
-    const updated: Lesson = {
-      ...currentLesson,
-      chapterId: targetChapter.id,
-      lessonName: name,
-      description: input.description.trim(),
-      objectives: input.objectives.map(item => item.trim()).filter(Boolean),
-      primaryType: input.primaryType,
-      durationText: input.durationText.trim(),
-      isPreview: input.isPreview,
-      resources: buildResources(lessonId, resourceInputs),
-      updatedAt: now,
-    }
-
-    const nextList = existing.map((chapter) => {
-      if (sourceChapter.id === targetChapter.id && chapter.id === sourceChapter.id) {
-        return {
-          ...chapter,
-          lessons: chapter.lessons.map(item => (item.id === lessonId ? updated : item)),
-          updatedAt: now,
+      const nextList = existing.map((chapter) => {
+        if (sourceChapter && sourceChapter.id === updated.chapterId && chapter.id === updated.chapterId) {
+          return {
+            ...chapter,
+            lessons: chapter.lessons.map(item => (item.id === lessonId ? updated : item)),
+            updatedAt: updated.updatedAt,
+          }
         }
-      }
-      if (chapter.id === sourceChapter.id) {
-        return {
-          ...chapter,
-          lessons: chapter.lessons.filter(item => item.id !== lessonId),
-          updatedAt: now,
+        if (sourceChapter && chapter.id === sourceChapter.id) {
+          return {
+            ...chapter,
+            lessons: chapter.lessons.filter(item => item.id !== lessonId),
+            updatedAt: updated.updatedAt,
+          }
         }
-      }
-      if (chapter.id === targetChapter.id) {
-        return {
-          ...chapter,
-          lessons: [...chapter.lessons, updated],
-          updatedAt: now,
+        if (chapter.id === updated.chapterId) {
+          return {
+            ...chapter,
+            lessons: [...chapter.lessons, updated],
+            updatedAt: updated.updatedAt,
+          }
         }
-      }
-      return chapter
-    })
-
-    setCourseChapters(courseId, nextList)
-    return updated
+        return chapter
+      })
+      applyCourseChapters(courseId, nextList)
+      return updated
+    } catch (cause) {
+      setError(cause)
+      return null
+    } finally {
+      submitting.value = false
+    }
   }
 
-  function duplicateLesson(courseId: number, chapterId: number, lessonId: number): Lesson | null {
-    const existing = chaptersByCourse.value[keyOf(courseId)] ?? []
-    const chapter = existing.find(item => item.id === chapterId)
-    const source = chapter?.lessons.find(item => item.id === lessonId)
-    if (!chapter || !source) return null
-
-    const now = new Date().toISOString()
-    const clonedId = allocateId()
-    const clonedResources: LessonResource[] = source.resources.map((resource) => {
-      const resourceId = allocateId()
-      const liveBlob = runtimeBlobUrls.get(resource.id)
-      const resolvedUrl = resource.sourceUrl || liveBlob || ''
-      if (isBlobUrl(resolvedUrl)) {
-        runtimeBlobUrls.set(resourceId, resolvedUrl)
-      }
-      return {
-        ...resource,
-        id: resourceId,
-        lessonId: clonedId,
-        sourceUrl: resolvedUrl,
-      }
-    })
-
-    const suffix = ' (Bản sao)'
-    const maxBaseLength = 200 - suffix.length
-    const clonedName = `${source.lessonName.slice(0, maxBaseLength)}${suffix}`
-
-    const cloned: Lesson = {
-      ...source,
-      id: clonedId,
-      lessonName: clonedName,
-      resources: clonedResources,
-      createdAt: now,
-      updatedAt: now,
-    }
-
-    const index = chapter.lessons.findIndex(item => item.id === lessonId)
-    const nextLessons = [...chapter.lessons]
-    nextLessons.splice(index + 1, 0, cloned)
-
-    const nextList = existing.map(item =>
-      item.id === chapterId ? { ...item, lessons: nextLessons, updatedAt: now } : item,
-    )
-    setCourseChapters(courseId, nextList)
-    return cloned
-  }
-
-  function deleteLesson(courseId: number, chapterId: number, lessonId: number): boolean {
-    clearError()
-    const existing = chaptersByCourse.value[keyOf(courseId)] ?? []
-    let removed = false
-    const now = new Date().toISOString()
-
-    const nextList = existing.map((chapter) => {
-      if (chapter.id !== chapterId) return chapter
-      const filtered = chapter.lessons.filter(lesson => lesson.id !== lessonId)
-      if (filtered.length !== chapter.lessons.length) {
-        removed = true
-        return { ...chapter, lessons: filtered, updatedAt: now }
-      }
-      return chapter
-    })
-
-    if (!removed) return false
-    setCourseChapters(courseId, nextList)
-    return true
-  }
-
-  function moveLesson(
+  async function duplicateLesson(
     courseId: number,
     chapterId: number,
     lessonId: number,
-    direction: 'up' | 'down',
-  ): boolean {
-    const existing = chaptersByCourse.value[keyOf(courseId)] ?? []
-    const chapter = existing.find(item => item.id === chapterId)
-    if (!chapter) return false
-    const index = chapter.lessons.findIndex(item => item.id === lessonId)
-    if (index < 0) return false
-    const targetIndex = direction === 'up' ? index - 1 : index + 1
-    if (targetIndex < 0 || targetIndex >= chapter.lessons.length) return false
-    return reorderLesson(courseId, chapterId, lessonId, chapterId, targetIndex)
+  ): Promise<Lesson | null> {
+    clearError()
+    const accessToken = await requireAccessToken()
+    if (!accessToken) return null
+
+    submitting.value = true
+    try {
+      const cloned = await chapterService.duplicateLesson(courseId, lessonId, accessToken)
+      const existing = getChapters(courseId)
+      const nextList = existing.map((chapter) => {
+        if (chapter.id !== chapterId) return chapter
+        const index = chapter.lessons.findIndex(item => item.id === lessonId)
+        const nextLessons = [...chapter.lessons]
+        nextLessons.splice(index >= 0 ? index + 1 : nextLessons.length, 0, cloned)
+        return { ...chapter, lessons: nextLessons, updatedAt: cloned.updatedAt }
+      })
+      applyCourseChapters(courseId, nextList)
+      return cloned
+    } catch (cause) {
+      setError(cause)
+      return null
+    } finally {
+      submitting.value = false
+    }
   }
 
-  function reorderLesson(
+  async function deleteLesson(
+    courseId: number,
+    chapterId: number,
+    lessonId: number,
+  ): Promise<boolean> {
+    clearError()
+    const accessToken = await requireAccessToken()
+    if (!accessToken) return false
+
+    submitting.value = true
+    try {
+      await chapterService.deleteLesson(courseId, lessonId, accessToken)
+      const existing = getChapters(courseId)
+      const nextList = existing.map(chapter =>
+        chapter.id === chapterId
+          ? { ...chapter, lessons: chapter.lessons.filter(lesson => lesson.id !== lessonId) }
+          : chapter,
+      )
+      applyCourseChapters(courseId, nextList)
+      return true
+    } catch (cause) {
+      setError(cause)
+      return false
+    } finally {
+      submitting.value = false
+    }
+  }
+
+  async function reorderLesson(
     courseId: number,
     fromChapterId: number,
     lessonId: number,
     toChapterId: number,
     toIndex: number,
-  ): boolean {
-    const existing = chaptersByCourse.value[keyOf(courseId)] ?? []
+  ): Promise<boolean> {
+    clearError()
+    const existing = getChapters(courseId)
     const sourceChapter = existing.find(chapter => chapter.id === fromChapterId)
     const targetChapter = existing.find(chapter => chapter.id === toChapterId)
     if (!sourceChapter || !targetChapter) return false
@@ -540,55 +515,119 @@ export const useTeacherChaptersStore = defineStore('teacherChapters', () => {
     const movingLesson = sourceChapter.lessons[sourceIndex]
     if (!movingLesson) return false
 
-    const now = new Date().toISOString()
+    let clampedTarget: number
+    let nextList: Chapter[]
 
     if (fromChapterId === toChapterId) {
-      const clampedTarget = Math.max(0, Math.min(toIndex, sourceChapter.lessons.length - 1))
+      clampedTarget = Math.max(0, Math.min(toIndex, sourceChapter.lessons.length - 1))
       if (sourceIndex === clampedTarget) return false
       const lessonsCopy = [...sourceChapter.lessons]
       lessonsCopy.splice(sourceIndex, 1)
       lessonsCopy.splice(clampedTarget, 0, movingLesson)
-
-      const nextList = existing.map(chapter =>
-        chapter.id === fromChapterId ? { ...chapter, lessons: lessonsCopy, updatedAt: now } : chapter,
+      nextList = existing.map(chapter =>
+        chapter.id === fromChapterId ? { ...chapter, lessons: lessonsCopy } : chapter,
       )
-      setCourseChapters(courseId, nextList)
-      return true
+    } else {
+      clampedTarget = Math.max(0, Math.min(toIndex, targetChapter.lessons.length))
+      nextList = existing.map((chapter) => {
+        if (chapter.id === fromChapterId) {
+          return {
+            ...chapter,
+            lessons: chapter.lessons.filter(lesson => lesson.id !== lessonId),
+          }
+        }
+        if (chapter.id === toChapterId) {
+          const lessonsCopy = [...chapter.lessons]
+          lessonsCopy.splice(clampedTarget, 0, {
+            ...movingLesson,
+            chapterId: toChapterId,
+          })
+          return { ...chapter, lessons: lessonsCopy }
+        }
+        return chapter
+      })
     }
 
-    const nextList = existing.map((chapter) => {
-      if (chapter.id === fromChapterId) {
-        return {
-          ...chapter,
-          lessons: chapter.lessons.filter(lesson => lesson.id !== lessonId),
-          updatedAt: now,
-        }
-      }
-      if (chapter.id === toChapterId) {
-        const lessonsCopy = [...chapter.lessons]
-        const clampedTarget = Math.max(0, Math.min(toIndex, lessonsCopy.length))
-        lessonsCopy.splice(clampedTarget, 0, {
-          ...movingLesson,
-          chapterId: toChapterId,
-          updatedAt: now,
-        })
-        return { ...chapter, lessons: lessonsCopy, updatedAt: now }
-      }
-      return chapter
-    })
+    const accessToken = await requireAccessToken()
+    if (!accessToken) return false
 
-    setCourseChapters(courseId, nextList)
-    return true
+    // Optimistic reorder with rollback on failure.
+    applyCourseChapters(courseId, nextList)
+
+    submitting.value = true
+    try {
+      await chapterService.reorderLesson(
+        courseId,
+        lessonId,
+        toChapterId,
+        clampedTarget,
+        accessToken,
+      )
+      return true
+    } catch (cause) {
+      applyCourseChapters(courseId, existing)
+      setError(cause)
+      return false
+    } finally {
+      submitting.value = false
+    }
+  }
+
+  async function moveLesson(
+    courseId: number,
+    chapterId: number,
+    lessonId: number,
+    direction: 'up' | 'down',
+  ): Promise<boolean> {
+    const existing = getChapters(courseId)
+    const chapter = existing.find(item => item.id === chapterId)
+    if (!chapter) return false
+    const index = chapter.lessons.findIndex(item => item.id === lessonId)
+    if (index < 0) return false
+    const targetIndex = direction === 'up' ? index - 1 : index + 1
+    if (targetIndex < 0 || targetIndex >= chapter.lessons.length) return false
+    return reorderLesson(courseId, chapterId, lessonId, chapterId, targetIndex)
+  }
+
+  async function uploadMedia(
+    courseId: number,
+    file: File,
+    purpose: CloudinaryUploadPurpose,
+    onProgress?: (percent: number) => void,
+  ): Promise<UploadedCloudinaryAsset | null> {
+    clearError()
+    const accessToken = await requireAccessToken()
+    if (!accessToken) return null
+
+    try {
+      return await cloudinaryUploadService.uploadFile(
+        courseId,
+        file,
+        purpose,
+        accessToken,
+        onProgress,
+      )
+    } catch (cause) {
+      setError(cause)
+      return null
+    }
   }
 
   return {
     chaptersByCourse,
+    statsByCourse,
+    submitting,
     error,
+    errorCode,
+    fieldErrors,
     clearError,
+    hasLoaded,
+    isLoading,
     getChapters,
     getLessonCount,
     getCourseStats,
     findLesson,
+    loadCourseChapters,
     createChapter,
     updateChapter,
     deleteChapter,
@@ -600,5 +639,6 @@ export const useTeacherChaptersStore = defineStore('teacherChapters', () => {
     deleteLesson,
     moveLesson,
     reorderLesson,
+    uploadMedia,
   }
 })

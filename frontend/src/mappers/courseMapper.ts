@@ -110,6 +110,7 @@ export function toCourse(dto: CourseResponseDto): Course {
     teacherId: dto.teacherId,
     createdAt: dto.createdDate,
     updatedAt: dto.updatedDate,
+    lessonCount: Number.isFinite(dto.lessonCount) ? dto.lessonCount : 0,
     accent,
     thumbnail: toThumbnail(dto.thumbnail),
     latestReview,
