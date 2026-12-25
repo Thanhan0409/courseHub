@@ -4,15 +4,13 @@ import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.EnumType;
 import jakarta.persistence.Enumerated;
-import jakarta.persistence.GeneratedValue;
-import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
 import jakarta.persistence.Table;
 import java.time.Instant;
 
 @Entity
-@Table(name = "USER_ACCOUNT")
-public class UserAccount {
+@Table(name = "USER_PROFILE")
+public class UserProfile {
 
     public enum Role {
         STUDENT,
@@ -26,9 +24,11 @@ public class UserAccount {
     }
 
     @Id
-    @GeneratedValue(strategy = GenerationType.IDENTITY)
     @Column(name = "USER_ID")
     private Long id;
+
+    @Column(name = "EMAIL", nullable = false, unique = true, length = 254)
+    private String email;
 
     @Column(name = "FIRST_NAME", nullable = false, length = 100)
     private String firstName;
@@ -36,8 +36,11 @@ public class UserAccount {
     @Column(name = "LAST_NAME", nullable = false, length = 100)
     private String lastName;
 
-    @Column(name = "EMAIL", nullable = false, unique = true, updatable = false, length = 254)
-    private String email;
+    @Column(name = "PHONE", length = 20)
+    private String phone;
+
+    @Column(name = "AVATAR_URL", length = 2000)
+    private String avatarUrl;
 
     @Enumerated(EnumType.STRING)
     @Column(name = "ROLE", nullable = false, length = 20)
@@ -47,20 +50,31 @@ public class UserAccount {
     @Column(name = "STATUS", nullable = false, length = 20)
     private Status status;
 
-    @Column(name = "PHONE", length = 20)
-    private String phone;
-
-    @Column(name = "AVATAR_URL", length = 2000)
-    private String avatarUrl;
-
     @Column(name = "CREATED_AT", nullable = false, updatable = false)
     private Instant createdAt;
 
     @Column(name = "UPDATED_AT")
     private Instant updatedAt;
 
-    protected UserAccount() {
-        // Bắt buộc phải có constructor không tham số cho JPA/Hibernate
+    protected UserProfile() {
+        // Required by JPA
+    }
+
+    public UserProfile(
+            Long id,
+            String email,
+            String firstName,
+            String lastName,
+            Role role,
+            Status status,
+            Instant createdAt) {
+        this.id = id;
+        this.email = email;
+        this.firstName = firstName;
+        this.lastName = lastName;
+        this.role = role;
+        this.status = status;
+        this.createdAt = createdAt;
     }
 
     public boolean isActive() {
@@ -76,8 +90,27 @@ public class UserAccount {
         this.updatedAt = now;
     }
 
+    public void syncFromAuth(
+            String email,
+            String firstName,
+            String lastName,
+            Role role,
+            Status status,
+            Instant now) {
+        this.email = email;
+        this.firstName = firstName;
+        this.lastName = lastName;
+        this.role = role;
+        this.status = status;
+        this.updatedAt = now;
+    }
+
     public Long getId() {
         return id;
+    }
+
+    public String getEmail() {
+        return email;
     }
 
     public String getFirstName() {
@@ -88,8 +121,12 @@ public class UserAccount {
         return lastName;
     }
 
-    public String getEmail() {
-        return email;
+    public String getPhone() {
+        return phone;
+    }
+
+    public String getAvatarUrl() {
+        return avatarUrl;
     }
 
     public Role getRole() {
@@ -98,14 +135,6 @@ public class UserAccount {
 
     public Status getStatus() {
         return status;
-    }
-
-    public String getPhone() {
-        return phone;
-    }
-
-    public String getAvatarUrl() {
-        return avatarUrl;
     }
 
     public Instant getCreatedAt() {

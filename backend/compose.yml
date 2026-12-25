@@ -1,24 +1,36 @@
 name: coursehub-backend
 
-x-oracle-env: &oracle-env
-  SPRING_DATASOURCE_URL: ${DOCKER_DATASOURCE_URL:-jdbc:oracle:thin:@//host.docker.internal:1521/FREEPDB1}
-  SPRING_DATASOURCE_USERNAME: ${SPRING_DATASOURCE_USERNAME:?Set SPRING_DATASOURCE_USERNAME in backend/.env}
-  SPRING_DATASOURCE_PASSWORD: ${SPRING_DATASOURCE_PASSWORD:?Set SPRING_DATASOURCE_PASSWORD in backend/.env}
+x-oracle-url: &oracle-url
+  ORACLE_DATASOURCE_URL: ${DOCKER_ORACLE_DATASOURCE_URL:-jdbc:oracle:thin:@//host.docker.internal:1521/FREEPDB1}
+  FLYWAY_ENABLED: ${FLYWAY_ENABLED:-true}
+
+x-rabbitmq-env: &rabbitmq-env
+  RABBITMQ_HOST: rabbitmq
+  RABBITMQ_PORT: "5672"
+  RABBITMQ_USERNAME: ${RABBITMQ_USERNAME:-coursehub}
+  RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD:-coursehub_dev_pass}
 
 x-host-gateway: &host-gateway
   extra_hosts:
     - "host.docker.internal:host-gateway"
 
 services:
-  db-migrate:
-    build:
-      context: .
-      dockerfile: Dockerfile
-      target: db-migrate
+  rabbitmq:
+    image: rabbitmq:4-management-alpine
     environment:
-      <<: *oracle-env
-    <<: *host-gateway
-    restart: "no"
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USERNAME:-coursehub}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:-coursehub_dev_pass}
+    ports:
+      - "${RABBITMQ_PORT:-5672}:5672"
+      - "${RABBITMQ_MANAGEMENT_PORT:-15672}:15672"
+    volumes:
+      - rabbitmq_data:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 15s
 
   auth:
     build:
@@ -28,20 +40,22 @@ services:
       args:
         MODULE_NAME: auth
     environment:
-      <<: *oracle-env
+      <<: [*oracle-url, *rabbitmq-env]
       AUTH_PORT: "8081"
+      AUTH_DB_USERNAME: ${AUTH_DB_USERNAME:-CH_AUTH}
+      AUTH_DB_PASSWORD: ${AUTH_DB_PASSWORD:?Set AUTH_DB_PASSWORD in backend/.env}
     ports:
       - "${AUTH_PORT:-8081}:8081"
     <<: *host-gateway
     depends_on:
-      db-migrate:
-        condition: service_completed_successfully
+      rabbitmq:
+        condition: service_healthy
     healthcheck:
       test: ["CMD-SHELL", "wget -q --spider http://localhost:8081/api/auth/v3/api-docs || exit 1"]
       interval: 10s
       timeout: 5s
       retries: 12
-      start_period: 20s
+      start_period: 25s
 
   users:
     build:
@@ -51,22 +65,26 @@ services:
       args:
         MODULE_NAME: users
     environment:
-      <<: *oracle-env
+      <<: [*oracle-url, *rabbitmq-env]
       USERS_PORT: "8082"
+      USERS_DB_USERNAME: ${USERS_DB_USERNAME:-CH_USERS}
+      USERS_DB_PASSWORD: ${USERS_DB_PASSWORD:?Set USERS_DB_PASSWORD in backend/.env}
       AUTH_SERVICE_URL: http://auth:8081
       TEACHER_REGISTRATION_FEE: ${TEACHER_REGISTRATION_FEE:-0}
     ports:
       - "${USERS_PORT:-8082}:8082"
     <<: *host-gateway
     depends_on:
-      db-migrate:
-        condition: service_completed_successfully
+      rabbitmq:
+        condition: service_healthy
+      auth:
+        condition: service_healthy
     healthcheck:
       test: ["CMD-SHELL", "wget -q --spider http://localhost:8082/actuator/health || exit 1"]
       interval: 10s
       timeout: 5s
       retries: 12
-      start_period: 20s
+      start_period: 25s
 
   courses:
     build:
@@ -76,8 +94,10 @@ services:
       args:
         MODULE_NAME: courses
     environment:
-      <<: *oracle-env
+      <<: *oracle-url
       COURSES_PORT: "8083"
+      COURSES_DB_USERNAME: ${COURSES_DB_USERNAME:-CH_COURSES}
+      COURSES_DB_PASSWORD: ${COURSES_DB_PASSWORD:?Set COURSES_DB_PASSWORD in backend/.env}
       AUTH_SERVICE_URL: http://auth:8081
       CLOUDINARY_CLOUD_NAME: ${CLOUDINARY_CLOUD_NAME:-}
       CLOUDINARY_API_KEY: ${CLOUDINARY_API_KEY:-}
@@ -86,15 +106,12 @@ services:
     ports:
       - "${COURSES_PORT:-8083}:8083"
     <<: *host-gateway
-    depends_on:
-      db-migrate:
-        condition: service_completed_successfully
     healthcheck:
       test: ["CMD-SHELL", "wget -q --spider http://localhost:8083/actuator/health || exit 1"]
       interval: 10s
       timeout: 5s
       retries: 12
-      start_period: 20s
+      start_period: 25s
 
   api-gateway:
     build:
@@ -123,3 +140,6 @@ services:
       timeout: 5s
       retries: 12
       start_period: 15s
+
+volumes:
+  rabbitmq_data:

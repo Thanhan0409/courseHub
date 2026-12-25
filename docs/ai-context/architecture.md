@@ -4,7 +4,7 @@
 
 ## 1. Actual Implemented Architecture
 
-CourseHub currently implements a **browser SPA + Servlet API Gateway + Spring Boot microservices (`auth`, `users`, `courses` with Oracle JPA & JWKS-based JWT/RBAC) + centralized Flyway Oracle migration module** architecture. The Auth, Teacher Registration (`users`), and Teacher Course Management (`courses`) vertical slices are connected end-to-end with the frontend, the 26-table Oracle schema is managed by `backend/db-migration` (`V1`–`V3`), while Course Curriculum/Students detail tabs and Quiz Studio on the frontend remain mock previews.
+CourseHub currently implements a **browser SPA + Servlet API Gateway + Spring Boot microservices (`auth`, `users`, `courses` with Oracle JPA, JWKS-based JWT/RBAC, autonomous per-service Flyway migrations, and RabbitMQ inter-service messaging)** using a **1:1 Schema-per-Service** architecture on a single Oracle Database Server (`FREEPDB1`: `CH_AUTH`, `CH_USERS`, `CH_COURSES`). The Auth, Teacher Registration (`users`), and Teacher Course/Chapter/Lesson (`courses`) APIs are implemented; Auth, Teacher Registration, and Course CRUD are connected end-to-end with the frontend, while Course Chapters/Lessons/Students tabs and Quiz Studio on the frontend remain local previews pending wiring.
 
 ```text
 +-------------------------------------------------------------------+
@@ -35,35 +35,30 @@ CourseHub currently implements a **browser SPA + Servlet API Gateway + Spring Bo
 | - Spring Security       |<--+-- JWKS public key ----+---+-- JWKS public key     |
 |   OAuth2 Resource Srv   |   | - OAuth2 Resource Srv |   | - OAuth2 Resource Srv |
 | - RS256 JWT (+role)     |   |   (JWKS + ROLE_*)     |   |   (JWKS + RBAC)       |
-| - /.well-known/jwks.json|   | - /me & Teacher Reg   |   | - Categories &        |
-| - Oracle JPA entities:  |   |   (0 VND -> Payment)  |   |   Teacher Course CRUD |
-|   UserAccount,          |   | - Oracle JPA entities:|   |   & Submit/Hide/Unhide|
-|   AuthRefreshToken      |   |   UserAccount,        |   | - Oracle JPA entities:|
-| - Ephemeral RSA-2048    |   |   TeacherRegistration |   |   Course, Category,   |
-| - UTC TIMESTAMP config  |   | - UTC TIMESTAMP config|   |   Thumbnail, Review.. |
-+------------+------------+   +-----------+-----------+   +-----------+-----------+
-             |                            |                           |
-             +----------------------------+---------------------------+
-                                          |
-                                          v
-             +--------------------------------------------------------+
-             | Oracle Database (ojdbc11 23.26.4.0.0)                  |
-             | Configured via backend/.env (SPRING_DATASOURCE_*)      |
-             | 26 tables managed by backend/db-migration (Flyway 12.4)|
-             +----------------------------^---------------------------+
-                                          | Flyway CLI / migrate.ps1
-             +----------------------------+---------------------------+
-             | backend/db-migration (Maven Flyway plugin, non-HTTP)   |
-             | V1 (24 tables) + V2 (Auth/Role) + V3 (TeacherReg+18Cat)|
-             +--------------------------------------------------------+
+| - /.well-known/jwks.json|   | - /me & Teacher Reg   |   | - Categories, Courses |
+| - Flyway V1 (CH_AUTH)   |   | - Flyway V1 (CH_USERS)|   |   Chapters, Lessons,  |
+|   AUTH_ACCOUNT (+admin),|   |   USER_PROFILE,       |   |   Cloudinary Upload   |
+|   AUTH_REFRESH_TOKEN    |   |   TEACHER_REGISTRATION|   | - Flyway V1(CH_COURSES|
++-----+-------------+-----+   +-----+-----------+-----+   +-----------+-----------+
+      |             ^               |           |                     |
+      | RabbitMQ    | AMQP RPC      |           |                     |
+      | (events)    +--- RabbitMQ --+           |                     |
+      v             (user.get / promote)        v                     v
++------------+      +---------------------------------------------------------+
+| RabbitMQ   |      | Single Oracle DB Server (FREEPDB1, ojdbc11 23.26.4)     |
+| :5672/:15672      | 1:1 Isolated Least-Privilege Schemas (db-bootstrap):    |
+| - events   |      |   CH_AUTH (2t)  |  CH_USERS (2t)  |  CH_COURSES (8t)    |
+| - dlx/dlq  |      |   (Zero cross-schema DB FKs; logical IDs only)          |
+| - rpc      |      +---------------------------------------------------------+
++------------+
 ```
 
 ## 2. Module Dependencies and Communication
 
 ### Build-Time Module Structure (`backend/pom.xml`)
-- `backend/pom.xml` is an aggregator POM (`<packaging>pom</packaging>`) declaring 5 independent modules: `db-migration`, `api-gateway`, `auth`, `users`, `courses`.
+- `backend/pom.xml` is an aggregator POM (`<packaging>pom</packaging>`) declaring 4 independent modules: `api-gateway`, `auth`, `users`, `courses` (the legacy centralized `db-migration` module was retired in favor of autonomous per-service Flyway migrations plus one-time DBA scripts in `backend/db-bootstrap/`).
 - Each module inherits directly from `org.springframework.boot:spring-boot-starter-parent:4.1.2` (not from the aggregator POM), and **there is no shared library module** (`common`/`shared` does not exist).
-- There are **zero compile-time dependencies** between the 5 backend modules.
+- There are **zero compile-time dependencies** between the 4 backend modules.
 
 ### Runtime Inter-Service Communication
 - **Frontend → API Gateway**: Direct browser `fetch` calls to `VITE_API_BASE_URL` (default `http://localhost:8000`) via `frontend/src/api/httpClient.ts`.
@@ -73,7 +68,12 @@ CourseHub currently implements a **browser SPA + Servlet API Gateway + Spring Bo
   - `courses`: `${COURSES_SERVICE_URL:http://localhost:${COURSES_PORT:8083}}` for `Path=/api/courses/**`
   - Gateway preserves the exact original path, query string, HTTP method, and request body (verified by `GatewayRoutingTests.java`).
   - Under Docker Compose (`backend/compose.yml`), `api-gateway` receives container DNS overrides (`AUTH_SERVICE_URL=http://auth:8081`, `USERS_SERVICE_URL=http://users:8082`, `COURSES_SERVICE_URL=http://courses:8083`) and waits for all downstream services to report `service_healthy`.
-- **Service-to-Service Communication**: `users` and `courses` lazily fetch `auth`'s RSA public key via HTTP `GET ${AUTH_SERVICE_URL}/api/auth/.well-known/jwks.json` using Spring Security's `NimbusJwtDecoder.withJwkSetUri(...)` (cached in memory). No business REST client (`RestClient`/`WebClient`/OpenFeign), gRPC, or message broker (Kafka/RabbitMQ) exists yet.
+- **Service-to-Service Communication**:
+  - **JWKS (HTTP)**: `users` and `courses` lazily fetch `auth`'s RSA public key via `GET ${AUTH_SERVICE_URL}/api/auth/.well-known/jwks.json` using Spring Security's `NimbusJwtDecoder.withJwkSetUri(...)` (cached in memory).
+  - **RabbitMQ (`spring-boot-starter-amqp`)**: decouples `auth` (`CH_AUTH`) and `users` (`CH_USERS`) without internal HTTP controllers:
+    - Async Topic Exchange `coursehub.events` (`auth.user.registered` → `users.auth-user-registered.queue`, backed by DLX `coursehub.dlx` / DLQ `users.auth-user-registered.dlq`) syncs newly registered users into `CH_USERS.USER_PROFILE` idempotently.
+    - AMQP Direct RPC Exchange `coursehub.rpc` (`auth.user.get` and `auth.user.promote-teacher`) supports lazy profile backfill and synchronous student-to-teacher promotion in `CH_AUTH` before returning `201 Created`.
+  - **Future Streaming**: Apache Kafka is planned for future high-throughput features (Analytics, Search index sync, video heartbeat tracking, Audit log).
 - **Service Discovery**: **None implemented** (static URLs / environment variables only; no Eureka/Consul).
 
 ### Documentation vs. Implementation Discrepancies Found

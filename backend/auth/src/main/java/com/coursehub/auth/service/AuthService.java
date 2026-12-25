@@ -10,6 +10,10 @@ import com.coursehub.auth.dto.RegisterRequest;
 import com.coursehub.auth.exception.DuplicateEmailException;
 import com.coursehub.auth.exception.InvalidCredentialsException;
 import com.coursehub.auth.exception.InvalidRefreshTokenException;
+import com.coursehub.auth.messaging.AuthEventPublisher;
+import com.coursehub.auth.messaging.AuthUserSnapshotReply;
+import com.coursehub.auth.messaging.PromoteTeacherReply;
+import com.coursehub.auth.messaging.UserRegisteredEvent;
 import com.coursehub.auth.model.UserAccount;
 import com.coursehub.auth.repository.AccountRepository;
 import java.time.Clock;
@@ -25,6 +29,7 @@ public class AuthService {
     private final PasswordEncoder passwordEncoder;
     private final JwtService jwtService;
     private final RefreshTokenService refreshTokenService;
+    private final AuthEventPublisher authEventPublisher;
     private final Clock clock;
 
     public AuthService(
@@ -32,11 +37,13 @@ public class AuthService {
             PasswordEncoder passwordEncoder,
             JwtService jwtService,
             RefreshTokenService refreshTokenService,
+            AuthEventPublisher authEventPublisher,
             Clock clock) {
         this.accountRepository = accountRepository;
         this.passwordEncoder = passwordEncoder;
         this.jwtService = jwtService;
         this.refreshTokenService = refreshTokenService;
+        this.authEventPublisher = authEventPublisher;
         this.clock = clock;
     }
 
@@ -66,6 +73,14 @@ public class AuthService {
             }
             throw exception;
         }
+        authEventPublisher.publishUserRegistered(new UserRegisteredEvent(
+                saved.getId(),
+                saved.getEmail(),
+                saved.getFirstName(),
+                saved.getLastName(),
+                saved.getRole().name(),
+                saved.getStatus().name(),
+                saved.getCreatedAt()));
         return authenticate(saved);
     }
 
@@ -111,6 +126,38 @@ public class AuthService {
                 account.getFirstName(),
                 account.getLastName(),
                 account.getRole().name());
+    }
+
+    @Transactional(readOnly = true)
+    public AuthUserSnapshotReply getUserSnapshot(Long userId) {
+        return accountRepository.findById(userId)
+                .map(account -> new AuthUserSnapshotReply(
+                        true,
+                        account.getId(),
+                        account.getEmail(),
+                        account.getFirstName(),
+                        account.getLastName(),
+                        account.getRole().name(),
+                        account.getStatus().name(),
+                        account.getCreatedAt()))
+                .orElseGet(AuthUserSnapshotReply::notFound);
+    }
+
+    @Transactional
+    public PromoteTeacherReply promoteToTeacher(Long userId) {
+        UserAccount account = accountRepository.findByIdForUpdate(userId).orElse(null);
+        if (account == null) {
+            return new PromoteTeacherReply(PromoteTeacherReply.OUTCOME_USER_NOT_FOUND, null);
+        }
+        if (!account.isActive()) {
+            return new PromoteTeacherReply(PromoteTeacherReply.OUTCOME_USER_BANNED, account.getRole().name());
+        }
+        if (!account.isStudent()) {
+            return new PromoteTeacherReply(PromoteTeacherReply.OUTCOME_ALREADY_TEACHER, account.getRole().name());
+        }
+        account.promoteToTeacher(clock.instant());
+        accountRepository.saveAndFlush(account);
+        return new PromoteTeacherReply(PromoteTeacherReply.OUTCOME_PROMOTED, account.getRole().name());
     }
 
     private AuthResponse authenticate(UserAccount account) {

@@ -11,7 +11,7 @@ import jakarta.persistence.Table;
 import java.time.Instant;
 
 @Entity
-@Table(name = "USER_ACCOUNT")
+@Table(name = "AUTH_ACCOUNT")
 public class UserAccount {
 
     public enum Role {
@@ -50,12 +50,6 @@ public class UserAccount {
     @Column(name = "STATUS", nullable = false, length = 20)
     private Status status;
 
-    @Column(name = "PHONE", length = 20)
-    private String phone;
-
-    @Column(name = "AVATAR_URL", length = 2000)
-    private String avatarUrl;
-
     @Column(name = "CREATED_AT", nullable = false)
     private Instant createdAt;
 
@@ -87,6 +81,15 @@ public class UserAccount {
         return status == Status.ACTIVE;
     }
 
+    public boolean isStudent() {
+        return role == Role.STUDENT;
+    }
+
+    public void promoteToTeacher(Instant now) {
+        this.role = Role.TEACHER;
+        this.updatedAt = now;
+    }
+
     public Long getId() {
         return id;
     }
@@ -113,14 +116,6 @@ public class UserAccount {
 
     public Status getStatus() {
         return status;
-    }
-
-    public String getPhone() {
-        return phone;
-    }
-
-    public String getAvatarUrl() {
-        return avatarUrl;
     }
 
     public Instant getCreatedAt() {

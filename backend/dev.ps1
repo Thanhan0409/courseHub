@@ -25,7 +25,6 @@ $runDir = Join-Path $backendDir '.run'
 $pidDir = Join-Path $runDir 'pids'
 $logDir = Join-Path $runDir 'logs'
 $rootPom = Join-Path $backendDir 'pom.xml'
-$migrateScript = Join-Path $backendDir 'db-migration\migrate.ps1'
 
 if ([string]::IsNullOrWhiteSpace($EnvFile)) {
     $EnvFile = Join-Path $backendDir '.env'
@@ -277,6 +276,27 @@ function Test-ServiceHealth {
     }
 }
 
+function Get-ServiceDbSettings {
+    param($Svc)
+
+    $url = [Environment]::GetEnvironmentVariable($Svc.dbUrlEnv, 'Process')
+    if ([string]::IsNullOrWhiteSpace($url)) {
+        $url = [Environment]::GetEnvironmentVariable('ORACLE_DATASOURCE_URL', 'Process')
+    }
+    if ([string]::IsNullOrWhiteSpace($url)) {
+        $url = [Environment]::GetEnvironmentVariable('SPRING_DATASOURCE_URL', 'Process')
+    }
+
+    $user = [Environment]::GetEnvironmentVariable($Svc.dbUserEnv, 'Process')
+    $pass = [Environment]::GetEnvironmentVariable($Svc.dbPassEnv, 'Process')
+
+    return @{
+        Url  = $url
+        User = $user
+        Pass = $pass
+    }
+}
+
 function Assert-DbEnvConfigured {
     param([array]$Services)
 
@@ -286,14 +306,22 @@ function Assert-DbEnvConfigured {
     }
 
     $missing = @()
-    foreach ($key in @('SPRING_DATASOURCE_URL', 'SPRING_DATASOURCE_USERNAME', 'SPRING_DATASOURCE_PASSWORD')) {
-        if ([string]::IsNullOrWhiteSpace([Environment]::GetEnvironmentVariable($key, 'Process'))) {
-            $missing += $key
+    foreach ($svc in $needsDb) {
+        $db = Get-ServiceDbSettings -Svc $svc
+        if ([string]::IsNullOrWhiteSpace($db.Url)) {
+            $missing += "ORACLE_DATASOURCE_URL (or $($svc.dbUrlEnv))"
+        }
+        if ([string]::IsNullOrWhiteSpace($db.User)) {
+            $missing += $svc.dbUserEnv
+        }
+        if ([string]::IsNullOrWhiteSpace($db.Pass)) {
+            $missing += $svc.dbPassEnv
         }
     }
 
+    $missing = @($missing | Select-Object -Unique)
     if ($missing.Count -gt 0) {
-        throw "Missing Oracle datasource settings: $($missing -join ', '). Configure them in '$EnvFile' or environment variables."
+        throw "Missing Oracle schema datasource settings: $($missing -join ', '). Configure them in '$EnvFile' (see backend/.env.example) or environment variables."
     }
 }
 
@@ -320,14 +348,28 @@ function Invoke-BuildServices {
 }
 
 function Invoke-Migrate {
-    param([string]$MigrateAction)
+    param(
+        [string]$MigrateAction,
+        [array]$Services
+    )
 
-    if (-not (Test-Path -LiteralPath $migrateScript)) {
-        throw "Migration script not found at '$migrateScript'."
+    $dbServices = @($Services | Where-Object { $_.requiresDb })
+    if ($dbServices.Count -eq 0) {
+        Write-Host 'No database-backed services selected to migrate.' -ForegroundColor Yellow
+        return
     }
-    & $migrateScript -Action $MigrateAction -EnvFile $EnvFile
-    if ($LASTEXITCODE -ne 0) {
-        throw "Flyway '$MigrateAction' failed with exit code $LASTEXITCODE."
+
+    Assert-DbEnvConfigured -Services $dbServices
+    $mvn = Resolve-MavenExecutable
+
+    foreach ($svc in $dbServices) {
+        $db = Get-ServiceDbSettings -Svc $svc
+        $svcPom = Join-Path (Join-Path $backendDir $svc.dir) 'pom.xml'
+        Write-Host "Running Flyway '$MigrateAction' for [$($svc.name)] (schema user: $($db.User))..." -ForegroundColor Cyan
+        & $mvn -f $svcPom "-Dflyway.url=$($db.Url)" "-Dflyway.user=$($db.User)" "-Dflyway.password=$($db.Pass)" "flyway:$MigrateAction"
+        if ($LASTEXITCODE -ne 0) {
+            throw "Flyway '$MigrateAction' failed for '$($svc.name)' with exit code $LASTEXITCODE."
+        }
     }
 }
 
@@ -343,7 +385,7 @@ function Start-Services {
     Assert-DbEnvConfigured -Services $Services
 
     if ($Migrate) {
-        Invoke-Migrate -MigrateAction 'migrate'
+        Invoke-Migrate -MigrateAction 'migrate' -Services $Services
     }
 
     # Build all selected modules if -Build is passed, or only those missing JARs
@@ -568,12 +610,15 @@ switch ($Action) {
         Invoke-BuildServices -Services $selected
     }
     'migrate' {
-        Invoke-Migrate -MigrateAction 'migrate'
+        $selected = Get-SelectedServices -AllServices $allServices -OnlyList $Only -ExcludeList $Exclude
+        Invoke-Migrate -MigrateAction 'migrate' -Services $selected
     }
     'migrate-info' {
-        Invoke-Migrate -MigrateAction 'info'
+        $selected = Get-SelectedServices -AllServices $allServices -OnlyList $Only -ExcludeList $Exclude
+        Invoke-Migrate -MigrateAction 'info' -Services $selected
     }
     'migrate-validate' {
-        Invoke-Migrate -MigrateAction 'validate'
+        $selected = Get-SelectedServices -AllServices $allServices -OnlyList $Only -ExcludeList $Exclude
+        Invoke-Migrate -MigrateAction 'validate' -Services $selected
     }
 }
