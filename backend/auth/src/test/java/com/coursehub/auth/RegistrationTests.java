@@ -1,7 +1,9 @@
 package com.coursehub.auth;
 
+import com.coursehub.auth.messaging.AuthEventPublisher;
 import com.coursehub.auth.model.UserAccount;
 import com.coursehub.auth.repository.AccountRepository;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -19,7 +21,9 @@ import org.springframework.security.crypto.password.PasswordEncoder;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+@SpringBootTest(
+        webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
+        properties = "spring.rabbitmq.listener.simple.auto-startup=false")
 class RegistrationTests {
 
     private final Set<String> createdEmails = ConcurrentHashMap.newKeySet();
@@ -32,6 +36,9 @@ class RegistrationTests {
 
     @Autowired
     private PasswordEncoder passwordEncoder;
+
+    @MockitoBean
+    private AuthEventPublisher authEventPublisher;
 
     @AfterEach
     void cleanUpTestAccounts() {

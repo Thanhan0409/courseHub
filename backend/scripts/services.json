@@ -7,7 +7,11 @@
       "defaultPort": 8081,
       "healthPath": "/api/auth/v3/api-docs",
       "startOrder": 1,
-      "requiresDb": true
+      "requiresDb": true,
+      "dbUrlEnv": "AUTH_DB_URL",
+      "dbUserEnv": "AUTH_DB_USERNAME",
+      "dbPassEnv": "AUTH_DB_PASSWORD",
+      "schemaName": "CH_AUTH"
     },
     {
       "name": "users",
@@ -16,7 +20,11 @@
       "defaultPort": 8082,
       "healthPath": "/actuator/health",
       "startOrder": 1,
-      "requiresDb": true
+      "requiresDb": true,
+      "dbUrlEnv": "USERS_DB_URL",
+      "dbUserEnv": "USERS_DB_USERNAME",
+      "dbPassEnv": "USERS_DB_PASSWORD",
+      "schemaName": "CH_USERS"
     },
     {
       "name": "courses",
@@ -25,7 +33,11 @@
       "defaultPort": 8083,
       "healthPath": "/actuator/health",
       "startOrder": 1,
-      "requiresDb": true
+      "requiresDb": true,
+      "dbUrlEnv": "COURSES_DB_URL",
+      "dbUserEnv": "COURSES_DB_USERNAME",
+      "dbPassEnv": "COURSES_DB_PASSWORD",
+      "schemaName": "CH_COURSES"
     },
     {
       "name": "api-gateway",

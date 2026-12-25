@@ -3,12 +3,18 @@ services:
     image: gvenzl/oracle-free:23-slim
     environment:
       ORACLE_RANDOM_PASSWORD: "true"
-      APP_USER: ${SPRING_DATASOURCE_USERNAME:?Set SPRING_DATASOURCE_USERNAME in backend/.env}
-      APP_USER_PASSWORD: ${SPRING_DATASOURCE_PASSWORD:?Set SPRING_DATASOURCE_PASSWORD in backend/.env}
+      ORACLE_PDB: FREEPDB1
+      AUTH_DB_USERNAME: ${AUTH_DB_USERNAME:-CH_AUTH}
+      AUTH_DB_PASSWORD: ${AUTH_DB_PASSWORD:?Set AUTH_DB_PASSWORD in backend/.env}
+      USERS_DB_USERNAME: ${USERS_DB_USERNAME:-CH_USERS}
+      USERS_DB_PASSWORD: ${USERS_DB_PASSWORD:?Set USERS_DB_PASSWORD in backend/.env}
+      COURSES_DB_USERNAME: ${COURSES_DB_USERNAME:-CH_COURSES}
+      COURSES_DB_PASSWORD: ${COURSES_DB_PASSWORD:?Set COURSES_DB_PASSWORD in backend/.env}
     ports:
       - "${ORACLE_DOCKER_PORT:-1522}:1521"
     volumes:
       - oracle_data:/opt/oracle/oradata
+      - ./db-bootstrap/01-create-schemas.sh:/container-entrypoint-initdb.d/01-create-schemas.sh:ro
     healthcheck:
       test: ["CMD", "healthcheck.sh"]
       interval: 10s
@@ -16,24 +22,32 @@ services:
       retries: 20
       start_period: 40s
 
-  db-migrate:
+  auth:
     environment:
-      SPRING_DATASOURCE_URL: jdbc:oracle:thin:@//oracle:1521/FREEPDB1
+      ORACLE_DATASOURCE_URL: jdbc:oracle:thin:@//oracle:1521/FREEPDB1
     depends_on:
       oracle:
         condition: service_healthy
-
-  auth:
-    environment:
-      SPRING_DATASOURCE_URL: jdbc:oracle:thin:@//oracle:1521/FREEPDB1
+      rabbitmq:
+        condition: service_healthy
 
   users:
     environment:
-      SPRING_DATASOURCE_URL: jdbc:oracle:thin:@//oracle:1521/FREEPDB1
+      ORACLE_DATASOURCE_URL: jdbc:oracle:thin:@//oracle:1521/FREEPDB1
+    depends_on:
+      oracle:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      auth:
+        condition: service_healthy
 
   courses:
     environment:
-      SPRING_DATASOURCE_URL: jdbc:oracle:thin:@//oracle:1521/FREEPDB1
+      ORACLE_DATASOURCE_URL: jdbc:oracle:thin:@//oracle:1521/FREEPDB1
+    depends_on:
+      oracle:
+        condition: service_healthy
 
 volumes:
   oracle_data:

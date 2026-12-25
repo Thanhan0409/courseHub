@@ -1,8 +1,18 @@
 package com.coursehub.auth;
 
 import com.coursehub.auth.config.JwtConfig;
+import com.coursehub.auth.messaging.AuthEventPublisher;
+import com.coursehub.auth.messaging.AuthRpcListener;
+import com.coursehub.auth.messaging.AuthUserRpcRequest;
+import com.coursehub.auth.messaging.AuthUserSnapshotReply;
+import com.coursehub.auth.messaging.PromoteTeacherReply;
+import com.coursehub.auth.messaging.UserRegisteredEvent;
 import com.coursehub.auth.repository.AccountRepository;
 import com.coursehub.auth.repository.RefreshTokenRepository;
+import org.mockito.ArgumentCaptor;
+import org.springframework.amqp.core.Message;
+import org.springframework.amqp.core.MessageBuilder;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -37,8 +47,12 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.verify;
 
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+@SpringBootTest(
+        webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
+        properties = "spring.rabbitmq.listener.simple.auto-startup=false")
 class AuthFlowTests {
 
     private final Set<String> createdEmails = ConcurrentHashMap.newKeySet();
@@ -57,6 +71,10 @@ class AuthFlowTests {
     private JwtEncoder jwtEncoder;
     @Autowired
     private Clock clock;
+    @Autowired
+    private AuthRpcListener authRpcListener;
+    @MockitoBean
+    private AuthEventPublisher authEventPublisher;
 
     @AfterEach
     void cleanUpTestAccounts() {
@@ -98,6 +116,10 @@ class AuthFlowTests {
         String loginToken = loggedIn.path("accessToken").asText();
         assertNotEquals(signupToken, loginToken);
         assertEquals(200, getMe("Bearer " + loginToken).statusCode());
+
+        var eventCaptor = ArgumentCaptor.forClass(UserRegisteredEvent.class);
+        verify(authEventPublisher, atLeastOnce()).publishUserRegistered(eventCaptor.capture());
+        assertTrue(eventCaptor.getAllValues().stream().anyMatch(e -> email.equals(e.email())));
 
         var jwt = jwtDecoder.decode(loginToken);
         assertEquals(loggedIn.path("account").path("id").asText(), jwt.getSubject());
@@ -377,6 +399,66 @@ class AuthFlowTests {
             var winner = responses.stream().filter(response -> response.statusCode() == 201).findFirst().orElseThrow();
             assertEquals(200, getMe("Bearer " + json(winner).path("accessToken").asText()).statusCode());
         }
+    }
+
+    @Test
+    void seededAdminAccountCanLoginWithAdminRoleClaim() throws Exception {
+        var login = post("/login", Map.of("email", "admin@coursehub.vn", "password", "Admin@123456"));
+        assertEquals(200, login.statusCode(), login.body());
+        var body = json(login);
+        assertEquals("100000", body.path("account").path("id").asText());
+        assertEquals("ADMIN", body.path("account").path("role").asText());
+        var jwt = jwtDecoder.decode(body.path("accessToken").asText());
+        assertEquals("ADMIN", jwt.getClaimAsString("role"));
+        assertEquals("100000", jwt.getSubject());
+    }
+
+    @Test
+    void rpcListenerReturnsUserSnapshotAndPromotesStudentToTeacher() throws Exception {
+        String email = email();
+        var reg = post("/register", registration(email, "LearnSpring123!"));
+        assertEquals(201, reg.statusCode(), reg.body());
+        var regJson = json(reg);
+        Long userId = Long.parseLong(regJson.path("account").path("id").asText());
+        String refreshToken = regJson.path("refreshToken").asText();
+
+        Message reqMsg = MessageBuilder.withBody(
+                jsonMapper.writeValueAsString(new AuthUserRpcRequest(userId)).getBytes(StandardCharsets.UTF_8)).build();
+
+        Message snapshotReplyMsg = authRpcListener.handleGetUser(reqMsg);
+        AuthUserSnapshotReply snapshot = jsonMapper.readValue(
+                new String(snapshotReplyMsg.getBody(), StandardCharsets.UTF_8), AuthUserSnapshotReply.class);
+        assertTrue(snapshot.found());
+        assertEquals(userId, snapshot.userId());
+        assertEquals(email, snapshot.email());
+        assertEquals("STUDENT", snapshot.role());
+
+        Message promoteReplyMsg = authRpcListener.handlePromoteTeacher(reqMsg);
+        PromoteTeacherReply promoted = jsonMapper.readValue(
+                new String(promoteReplyMsg.getBody(), StandardCharsets.UTF_8), PromoteTeacherReply.class);
+        assertEquals(PromoteTeacherReply.OUTCOME_PROMOTED, promoted.outcome());
+        assertEquals("TEACHER", promoted.role());
+
+        // Second promotion is idempotently rejected as ALREADY_TEACHER
+        Message secondPromoteMsg = authRpcListener.handlePromoteTeacher(reqMsg);
+        PromoteTeacherReply already = jsonMapper.readValue(
+                new String(secondPromoteMsg.getBody(), StandardCharsets.UTF_8), PromoteTeacherReply.class);
+        assertEquals(PromoteTeacherReply.OUTCOME_ALREADY_TEACHER, already.outcome());
+
+        // Subsequent refresh issues a new JWT reflecting the updated TEACHER role
+        var refreshed = post("/refresh", Map.of("refreshToken", refreshToken));
+        assertEquals(200, refreshed.statusCode(), refreshed.body());
+        assertEquals("TEACHER", json(refreshed).path("account").path("role").asText());
+        assertEquals("TEACHER", jwtDecoder.decode(json(refreshed).path("accessToken").asText()).getClaimAsString("role"));
+
+        // Unknown userId returns USER_NOT_FOUND
+        Message unknownReq = MessageBuilder.withBody(
+                jsonMapper.writeValueAsString(new AuthUserRpcRequest(999_999_999L)).getBytes(StandardCharsets.UTF_8))
+                .build();
+        PromoteTeacherReply notFound = jsonMapper.readValue(
+                new String(authRpcListener.handlePromoteTeacher(unknownReq).getBody(), StandardCharsets.UTF_8),
+                PromoteTeacherReply.class);
+        assertEquals(PromoteTeacherReply.OUTCOME_USER_NOT_FOUND, notFound.outcome());
     }
 
     private void assertAuthenticationResponse(JsonNode response) {

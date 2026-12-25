@@ -37,6 +37,12 @@ public class UsersExceptionHandler {
                 new ApiError(501, "PAYMENT_SERVICE_NOT_AVAILABLE", exception.getMessage(), Map.of()));
     }
 
+    @ExceptionHandler(AuthServiceUnavailableException.class)
+    public ResponseEntity<ApiError> handleAuthServiceUnavailable(AuthServiceUnavailableException exception) {
+        return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).body(
+                new ApiError(503, "AUTH_SERVICE_UNAVAILABLE", exception.getMessage(), Map.of()));
+    }
+
     @ExceptionHandler(MethodArgumentNotValidException.class)
     public ResponseEntity<ApiError> handleValidation(MethodArgumentNotValidException exception) {
         Map<String, String> fields = new LinkedHashMap<>();

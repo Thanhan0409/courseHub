@@ -5,13 +5,18 @@ import com.coursehub.users.dto.TeacherRegistrationRequest;
 import com.coursehub.users.dto.TeacherRegistrationResponse;
 import com.coursehub.users.dto.UserProfileResponse;
 import com.coursehub.users.exception.AlreadyTeacherException;
+import com.coursehub.users.exception.AuthServiceUnavailableException;
 import com.coursehub.users.exception.PaymentNotAvailableException;
 import com.coursehub.users.exception.UserBannedException;
 import com.coursehub.users.exception.UserNotFoundException;
+import com.coursehub.users.messaging.AuthRpcClient;
+import com.coursehub.users.messaging.AuthUserSnapshotReply;
+import com.coursehub.users.messaging.PromoteTeacherReply;
+import com.coursehub.users.messaging.UserProfileSyncService;
 import com.coursehub.users.model.TeacherRegistration;
-import com.coursehub.users.model.UserAccount;
+import com.coursehub.users.model.UserProfile;
 import com.coursehub.users.repository.TeacherRegistrationRepository;
-import com.coursehub.users.repository.UserAccountRepository;
+import com.coursehub.users.repository.UserProfileRepository;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.List;
@@ -22,88 +27,131 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 public class TeacherRegistrationService {
 
-    private final UserAccountRepository userAccountRepository;
+    private final UserProfileRepository userProfileRepository;
     private final TeacherRegistrationRepository teacherRegistrationRepository;
+    private final UserProfileSyncService userProfileSyncService;
+    private final AuthRpcClient authRpcClient;
     private final Clock clock;
     private final long registrationFee;
 
     public TeacherRegistrationService(
-            UserAccountRepository userAccountRepository,
+            UserProfileRepository userProfileRepository,
             TeacherRegistrationRepository teacherRegistrationRepository,
+            UserProfileSyncService userProfileSyncService,
+            AuthRpcClient authRpcClient,
             Clock clock,
             @Value("${coursehub.teacher.registration-fee:0}") long registrationFee) {
-        this.userAccountRepository = userAccountRepository;
+        this.userProfileRepository = userProfileRepository;
         this.teacherRegistrationRepository = teacherRegistrationRepository;
+        this.userProfileSyncService = userProfileSyncService;
+        this.authRpcClient = authRpcClient;
         this.clock = clock;
         this.registrationFee = registrationFee;
     }
 
-    @Transactional(readOnly = true)
+    @Transactional
     public UserProfileResponse getProfile(String subject) {
-        UserAccount account = loadActiveAccount(parseUserId(subject));
+        UserProfile profile = loadActiveProfile(parseUserId(subject));
         return new UserProfileResponse(
-                account.getId().toString(),
-                account.getEmail(),
-                account.getFirstName(),
-                account.getLastName(),
-                account.getRole().name(),
-                account.getStatus().name(),
-                account.getPhone(),
-                account.getAvatarUrl(),
-                account.getCreatedAt());
+                profile.getId().toString(),
+                profile.getEmail(),
+                profile.getFirstName(),
+                profile.getLastName(),
+                profile.getRole().name(),
+                profile.getStatus().name(),
+                profile.getPhone(),
+                profile.getAvatarUrl(),
+                profile.getCreatedAt());
     }
 
-    @Transactional(readOnly = true)
+    @Transactional
     public TeacherRegistrationConfigResponse getConfig(String subject) {
-        UserAccount account = loadActiveAccount(parseUserId(subject));
+        UserProfile profile = loadActiveProfile(parseUserId(subject));
         return new TeacherRegistrationConfigResponse(
                 registrationFee,
                 "VND",
                 registrationFee > 0,
-                account.getRole().name(),
-                account.isStudent());
+                profile.getRole().name(),
+                profile.isStudent());
     }
 
-    @Transactional(readOnly = true)
+    @Transactional
     public List<TeacherRegistrationResponse> getMyRegistrations(String subject) {
-        UserAccount account = loadActiveAccount(parseUserId(subject));
-        return teacherRegistrationRepository.findByUserIdOrderByCreatedAtDesc(account.getId())
+        UserProfile profile = loadActiveProfile(parseUserId(subject));
+        return teacherRegistrationRepository.findByUserIdOrderByCreatedAtDesc(profile.getId())
                 .stream()
-                .map(reg -> toResponse(reg, account.getRole().name()))
+                .map(reg -> toResponse(reg, profile.getRole().name()))
                 .toList();
     }
 
     @Transactional
     public TeacherRegistrationResponse registerAsTeacher(String subject, TeacherRegistrationRequest request) {
         Long userId = parseUserId(subject);
-        UserAccount account = userAccountRepository.findByIdForUpdate(userId)
+        ensureProfileExists(userId);
+
+        UserProfile profile = userProfileRepository.findByIdForUpdate(userId)
                 .orElseThrow(UserNotFoundException::new);
 
-        if (!account.isActive()) {
+        if (!profile.isActive()) {
             throw new UserBannedException();
         }
-        if (!account.isStudent()) {
+        if (!profile.isStudent()) {
             throw new AlreadyTeacherException();
         }
         if (registrationFee > 0) {
             throw new PaymentNotAvailableException();
         }
 
+        // Promote authoritative role in CH_AUTH via RabbitMQ RPC before persisting locally
+        // so that the frontend's immediate POST /api/auth/refresh always sees ROLE = TEACHER.
+        PromoteTeacherReply rpcReply = authRpcClient.promoteToTeacher(userId);
+        if (rpcReply == null || rpcReply.outcome() == null) {
+            throw new AuthServiceUnavailableException("Invalid empty reply from Auth Service");
+        }
+        switch (rpcReply.outcome()) {
+            case PromoteTeacherReply.OUTCOME_PROMOTED -> {
+                // Proceed to record TEACHER_REGISTRATION and update local USER_PROFILE snapshot.
+            }
+            case PromoteTeacherReply.OUTCOME_ALREADY_TEACHER -> {
+                profile.promoteToTeacher(clock.instant());
+                throw new AlreadyTeacherException();
+            }
+            case PromoteTeacherReply.OUTCOME_USER_BANNED -> throw new UserBannedException();
+            case PromoteTeacherReply.OUTCOME_USER_NOT_FOUND -> throw new UserNotFoundException();
+            default -> throw new AuthServiceUnavailableException(
+                    "Unexpected role promotion outcome from Auth Service: " + rpcReply.outcome());
+        }
+
         Instant now = clock.instant();
         TeacherRegistration saved = teacherRegistrationRepository.saveAndFlush(
                 TeacherRegistration.completedFree(userId, request.expertise(), request.motivation(), now));
-        account.promoteToTeacher(now);
+        profile.promoteToTeacher(now);
 
-        return toResponse(saved, account.getRole().name());
+        return toResponse(saved, profile.getRole().name());
     }
 
-    private UserAccount loadActiveAccount(Long userId) {
-        UserAccount account = userAccountRepository.findById(userId)
-                .orElseThrow(UserNotFoundException::new);
-        if (!account.isActive()) {
+    private UserProfile loadActiveProfile(Long userId) {
+        UserProfile profile = ensureProfileExists(userId);
+        if (!profile.isActive()) {
             throw new UserBannedException();
         }
-        return account;
+        return profile;
+    }
+
+    private UserProfile ensureProfileExists(Long userId) {
+        return userProfileRepository.findById(userId)
+                .orElseGet(() -> {
+                    AuthUserSnapshotReply snapshot = authRpcClient.fetchUserSnapshot(userId)
+                            .orElseThrow(UserNotFoundException::new);
+                    return userProfileSyncService.upsertProfile(
+                            snapshot.userId(),
+                            snapshot.email(),
+                            snapshot.firstName(),
+                            snapshot.lastName(),
+                            snapshot.role(),
+                            snapshot.status(),
+                            snapshot.createdAt());
+                });
     }
 
     private Long parseUserId(String subject) {

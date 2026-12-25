@@ -20,8 +20,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ThreadLocalRandom;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -111,7 +111,6 @@ class TeacherCourseTests {
                 jdbcTemplate.update("DELETE FROM COURSE_THUMBNAIL WHERE COURSE_ID = ?", courseId);
                 jdbcTemplate.update("DELETE FROM COURSE WHERE COURSE_ID = ?", courseId);
             }
-            jdbcTemplate.update("DELETE FROM USER_ACCOUNT WHERE USER_ID = ?", userId);
         }
         createdUserIds.clear();
     }
@@ -320,14 +319,7 @@ class TeacherCourseTests {
     }
 
     private Long insertTestUser(String role) {
-        String email = "course-test-" + UUID.randomUUID() + "@example.com";
-        jdbcTemplate.update(
-                "INSERT INTO USER_ACCOUNT (FIRST_NAME, LAST_NAME, EMAIL, PASSWORD_HASH, ROLE, STATUS) "
-                        + "VALUES ('Course', 'Tester', ?, 'dummy-hash', ?, 'ACTIVE')",
-                email, role);
-        Long userId = jdbcTemplate.queryForObject(
-                "SELECT USER_ID FROM USER_ACCOUNT WHERE EMAIL = ?", Long.class, email);
-        assertNotNull(userId);
+        Long userId = ThreadLocalRandom.current().nextLong(200_000L, 900_000_000L);
         createdUserIds.add(userId);
         return userId;
     }

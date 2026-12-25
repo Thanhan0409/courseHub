@@ -10,7 +10,7 @@ WORKDIR /workspace
 COPY ${MODULE_NAME}/pom.xml ./pom.xml
 RUN mvn -B -q dependency:go-offline || true
 
-# 2) Copy source code and package executable Spring Boot JAR
+# 2) Copy source code (including per-service Flyway migrations) and package JAR
 COPY ${MODULE_NAME}/src ./src
 RUN mvn -B package -DskipTests \
     && JAR_FILE=$(ls target/*.jar | grep -v 'plain\.jar$' | head -n 1) \
@@ -18,6 +18,7 @@ RUN mvn -B package -DskipTests \
 
 # ==============================================================================
 # Stage 2: Lightweight JRE runtime image for Spring Boot microservices
+# Each DB-backed service runs its own Flyway migrations automatically on boot.
 # ==============================================================================
 FROM eclipse-temurin:21-jre-alpine AS runtime
 
@@ -29,19 +30,3 @@ COPY --from=builder --chown=appuser:appgroup /workspace/app.jar /app/app.jar
 USER appuser
 
 ENTRYPOINT ["java", "-jar", "/app/app.jar"]
-
-# ==============================================================================
-# Stage 3: One-shot Flyway Oracle migration runner (same versions as local dev)
-# ==============================================================================
-FROM maven:3.9-eclipse-temurin-21 AS db-migrate
-
-WORKDIR /workspace
-
-# Pre-download flyway-maven-plugin, flyway-database-oracle, and ojdbc11 at build time
-COPY db-migration/pom.xml ./pom.xml
-RUN mvn -B dependency:resolve-plugins
-
-# Copy SQL migration scripts
-COPY db-migration/src ./src
-
-ENTRYPOINT ["sh", "-c", "exec mvn -B -f /workspace/pom.xml \"-Dflyway.url=${SPRING_DATASOURCE_URL}\" \"-Dflyway.user=${SPRING_DATASOURCE_USERNAME}\" \"-Dflyway.password=${SPRING_DATASOURCE_PASSWORD}\" flyway:migrate"]
