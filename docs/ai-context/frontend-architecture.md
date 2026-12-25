@@ -20,29 +20,34 @@ frontend/
     │   ├── httpClient.ts        # fetch wrapper, ApiClientError, Bearer header support, base URL resolution
     │   ├── authApi.ts           # Calls /api/auth/{check-email,login,register,refresh,logout}
     │   ├── userApi.ts           # Calls /api/users/me/teacher-registration{/config,}
-    │   └── courseApi.ts         # Calls /api/courses/categories and /api/courses/teacher/**
+    │   ├── courseApi.ts         # Calls /api/courses/categories and /api/courses/teacher/**
+    │   └── chapterApi.ts        # Calls /api/courses/teacher/{courseId}/{chapters,lessons,media/upload-signature}
     ├── dtos/
     │   ├── auth.dto.ts          # Wire DTO interfaces matching backend/auth JSON contracts (incl. AccountRoleDto)
     │   ├── user.dto.ts          # Wire DTO interfaces matching backend/users teacher registration contracts
-    │   └── course.dto.ts        # Wire DTO interfaces matching backend/courses category/course/page contracts
+    │   ├── course.dto.ts        # Wire DTO interfaces matching backend/courses category/course/page contracts (incl. lessonCount)
+    │   └── chapter.dto.ts       # Wire DTO interfaces matching backend/courses chapter/lesson/resource/Cloudinary signature contracts
     ├── mappers/
     │   ├── authMapper.ts        # Converts auth DTOs -> domain models (seconds TTL -> ms epoch timestamps)
     │   ├── userMapper.ts        # Converts teacher registration DTOs <-> domain models
-    │   └── courseMapper.ts      # Converts category/course/page/status/sort DTOs <-> Vietnamese domain models
+    │   ├── courseMapper.ts      # Converts category/course/page/status/sort DTOs <-> Vietnamese domain models
+    │   └── chapterMapper.ts     # Converts chapter/lesson/resource/stats/upload-signature DTOs <-> domain models
     ├── models/                  # Frontend domain TypeScript types
     │   ├── account.ts           # Account, AccountRole ('STUDENT' | 'TEACHER' | 'ADMIN')
     │   ├── authFlow.ts          # AuthNextStep, CheckedEmail
     │   ├── authSession.ts       # AuthSession (tokens + expiresAt/refreshExpiresAt + Account)
     │   ├── teacherRegistration.ts # TeacherRegistrationConfig, TeacherRegistration, TeacherRegistrationInput
-    │   ├── course.ts            # Course, CourseStatus, CourseCategory, CourseSummary, CourseFormInput, EnrolledStudent
-    │   ├── chapter.ts           # Chapter, Lesson, LessonResource, LessonMediaKind, LessonResourceProvider, form inputs
+    │   ├── course.ts            # Course (incl. lessonCount), CourseStatus, CourseCategory, CourseSummary, CourseFormInput, EnrolledStudent
+    │   ├── chapter.ts           # Chapter, Lesson, LessonResource, CourseChaptersData, CloudinaryUploadSignature, UploadedCloudinaryAsset
     │   └── quiz.ts              # QuizItem, QuizSlide (8 types), QuizSettings, QuizLobbyPlayer, QuizAnswerRecord
     ├── utils/
-    │   └── lessonMedia.ts       # YouTube URL parser/embed builder, URL/blob checks, file size & provider label helpers
+    │   └── lessonMedia.ts       # YouTube URL parser/embed builder, Cloudinary quality URL transformer, file size & provider label helpers
     ├── services/                # Application service layer
     │   ├── authService.ts       # Orchestrates authApi + authMapper
     │   ├── userService.ts       # Orchestrates userApi + userMapper
     │   ├── courseService.ts     # Orchestrates courseApi + courseMapper
+    │   ├── chapterService.ts    # Orchestrates chapterApi + chapterMapper
+    │   ├── cloudinaryUploadService.ts # Signed Direct Upload via XMLHttpRequest to Cloudinary with real-time % progress
     │   └── sessionService.ts    # Safe localStorage read/save/clear + legacy sessionStorage cleanup
     ├── stores/                  # Pinia setup stores
     │   ├── auth.ts              # Auth state (+ role/isTeacher), proactive & forced token refresh, Web Locks + cross-tab sync
@@ -50,7 +55,7 @@ frontend/
     │   ├── quiz.ts              # Client-side quiz library (persisted in localStorage, lesson-linked CRUD), editor, lobby, and play state
     │   ├── teacherRegistration.ts # Live teacher registration config & 0 VND role-upgrade store
     │   ├── teacherCourses.ts    # Live server-driven teacher course list, detail, categories, CRUD & lifecycle store
-    │   └── teacherChapters.ts   # Client-side chapter/lesson/resource builder store persisted per courseId in localStorage
+    │   └── teacherChapters.ts   # Live server-driven chapter/lesson/resource CRUD, reorder, duplicate & Cloudinary upload store
     ├── router/                  # Modular route definitions + global navigation guard
     │   ├── index.ts             # Router setup, beforeEach auth + allowedRoles guard, session event listeners
     │   ├── auth-router.ts       # /auth
@@ -99,12 +104,12 @@ frontend/
             ├── TeacherSidebar.vue
             ├── TeacherTopbar.vue (switch-to-student pill, light/dark toggle, avatar dropdown menu)
             ├── chapters/
-            │   ├── CourseChaptersPanel.vue (chapter/lesson CRUD, lesson quiz stats/actions, search, drag-drop, review readiness)
+            │   ├── CourseChaptersPanel.vue (live chapter/lesson CRUD, lesson quiz stats/actions, search, drag-drop, review readiness)
             │   ├── ChapterAccordionCard.vue (collapsible chapter card with draggable lessons, nested lesson quiz list & quick actions)
-            │   ├── ChapterFormDialog.vue (create/rename chapter dialog)
-            │   ├── LessonFormDialog.vue (create/edit lesson dialog with objectives, preview toggle & media)
-            │   ├── LessonResourceEditor.vue (YouTube/Cloudinary-preview/External video & document attachments)
-            │   └── LessonVideoPlayer.vue (custom YouTube-style video player with quality & playback speed menus)
+            │   ├── ChapterFormDialog.vue (create/rename chapter dialog with backend validation/submitting states)
+            │   ├── LessonFormDialog.vue (create/edit lesson dialog with merged description, preview toggle & live media)
+            │   ├── LessonResourceEditor.vue (YouTube/Cloudinary Signed Direct Upload with % progress/External video & document attachments)
+            │   └── LessonVideoPlayer.vue (custom YouTube-style video player with Cloudinary adaptive quality & playback speed menus)
             └── courses/
                 ├── CourseFormDialog.vue (reusable create/edit course dialog)
                 ├── CoursePagination.vue (numbered pagination with first/prev/next/last & ellipsis)
@@ -125,7 +130,7 @@ Follows a clean unidirectional layering:
   - Resolves base URL from `import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000'`.
   - Attaches `Accept: application/json`, optional `Content-Type: application/json`, and optional `Authorization: Bearer <token>`.
   - Converts network failures into `ApiClientError(message, 0, 'NETWORK_ERROR')` and non-2xx responses into `ApiClientError(message, status, code, fieldErrors)`.
-  - **Authenticated calls**: `userApi` and `courseApi` invoke `requestJson` with Bearer `accessToken` after `useAuthStore().ensureValidSession()`. `GET /api/auth/me` is not yet consumed by the frontend.
+  - **Authenticated calls**: `userApi`, `courseApi`, and `chapterApi` invoke `requestJson` with Bearer `accessToken` after `useAuthStore().ensureValidSession()`. `GET /api/auth/me` is not yet consumed by the frontend.
 
 - **Session Persistence (`src/services/sessionService.ts`)**:
   - Stores JSON `AuthSession` under `localStorage['coursehub.auth.session']`.
@@ -177,13 +182,13 @@ Follows a clean unidirectional layering:
 4. For `TEACHER`/`ADMIN` accounts (`auth.isTeacher`), `StudentOverviewView.vue` shows direct CTAs into `/teacher/courses` (*Teacher Studio*).
 5. Clicking *"Đăng xuất"* calls `auth.logout()` (clears `localStorage`/timer immediately and fires best-effort `POST /api/auth/logout` with the refresh token) and redirects to `/auth`.
 
-### Flow C: Teacher Course, Chapter & Lesson Management (`/teacher/courses/**` — Live Courses API + Local Chapter/Lesson Builder)
-1. **Course List (`TeacherCoursesView.vue`)**: Protected by `requiresAuth: true` and `allowedRoles: ['TEACHER', 'ADMIN']`. Uses `TeacherTopbar.vue` (switch to student view, light/dark mode toggle, avatar dropdown) and `useTeacherCoursesStore` connected to `GET /api/courses/categories` and `GET /api/courses/teacher` (debounced search `q`, status filter, sort, numbered pagination via `CoursePagination.vue`, live `summary` KPIs in `CoursesSummary.vue`). Row action popovers are rendered via `<Teleport to="body">` with fixed viewport positioning to prevent table overflow clipping. Supports creating & editing courses via `CourseFormDialog.vue` (`POST`/`PUT`), deleting drafts (`DELETE`), hiding/unhiding, and checking lesson counts from `useTeacherChaptersStore` against the minimum-2-lessons review readiness rule before submission.
-2. **Course Detail (`TeacherCourseDetailView.vue`)**: Uses `TeacherTopbar.vue` and loads live course detail from `GET /api/courses/teacher/{courseId}` (survives page reload) with full edit, hide, unhide, and draft deletion. Displays 3 tabs (supports `?tab=content|students` deep link):
-   - *Tổng quan*: Concise hero banner + full `pre-line` formatted `description`, category tags, and a 4-item publish readiness checklist dynamically reflecting lesson count from `useTeacherChaptersStore`.
-   - *Nội dung khóa học*: Renders `CourseChaptersPanel.vue` backed by `useTeacherChaptersStore` (`localStorage['coursehub.teacher.chapters.v1']`) and `useQuizStore` (`localStorage['coursehub.quizzes.v1']`), supporting Chapter CRUD, Lesson CRUD, lesson duplication, drag-and-drop & up/down reordering (within and across chapters), YouTube/Cloudinary-preview/External video attachment, multi-document attachments, creating lesson-linked quizzes (`QuizEditorView.vue`), displaying attached quizzes nested underneath each lesson (with quick play/edit/delete actions), search (chapters, lessons, quizzes), expand/collapse all, and read-only lock when `statusCode === 'PENDING'`.
+### Flow C: Teacher Course, Chapter & Lesson Management (`/teacher/courses/**` — Live Courses, Chapters, Lessons & Cloudinary Media APIs)
+1. **Course List (`TeacherCoursesView.vue`)**: Protected by `requiresAuth: true` and `allowedRoles: ['TEACHER', 'ADMIN']`. Uses `TeacherTopbar.vue` (switch to student view, light/dark mode toggle, avatar dropdown) and `useTeacherCoursesStore` connected to `GET /api/courses/categories` and `GET /api/courses/teacher` (debounced search `q`, status filter, sort, numbered pagination via `CoursePagination.vue`, live `summary` KPIs in `CoursesSummary.vue`). Row action popovers are rendered via `<Teleport to="body">` with fixed viewport positioning to prevent table overflow clipping. Supports creating & editing courses via `CourseFormDialog.vue` (`POST`/`PUT`), deleting drafts (`DELETE`), hiding/unhiding, and checking server-provided `course.lessonCount` against the minimum-2-lessons review readiness rule before submission.
+2. **Course Detail (`TeacherCourseDetailView.vue`)**: Uses `TeacherTopbar.vue` and loads live course detail (`GET /api/courses/teacher/{courseId}`) and live chapters (`GET /api/courses/teacher/{courseId}/chapters`) in parallel (survives page reload) with full edit, hide, unhide, and draft deletion. Displays 3 tabs (supports `?tab=content|students` deep link):
+   - *Tổng quan*: Concise hero banner + full `pre-line` formatted `description`, category tags, and a 4-item publish readiness checklist dynamically reflecting live `lessonCount` synchronized between `useTeacherCoursesStore` and `useTeacherChaptersStore`.
+   - *Nội dung khóa học*: Renders `CourseChaptersPanel.vue` backed by live `useTeacherChaptersStore` (`/api/courses/teacher/{courseId}/chapters/**`, `/lessons/**`, `/media/upload-signature`) and local `useQuizStore` (`localStorage['coursehub.quizzes.v1']`), supporting Chapter CRUD, Lesson CRUD, lesson duplication, optimistic drag-and-drop & up/down reordering with rollback on error (within and across chapters), real Cloudinary Signed Direct Upload with live `%` progress bar (`cloudinaryUploadService.ts`) alongside YouTube/External video & document attachments, creating lesson-linked quizzes (`QuizEditorView.vue`), displaying attached quizzes nested underneath each lesson, search (chapters, lessons, quizzes), expand/collapse all, and read-only lock when `statusCode === 'PENDING'`.
    - *Học viên*: Live empty state (0 students) pending `Enrollment Service`.
-3. **Lesson Detail (`TeacherLessonDetailView.vue`)**: Uses `TeacherTopbar.vue` and shared Light/Dark `--ts-*` theme tokens. Loads course metadata from `useTeacherCoursesStore`, chapter/lesson/resource data from `useTeacherChaptersStore`, and lesson-linked quizzes from `useQuizStore`; renders real YouTube embeds / custom `LessonVideoPlayer.vue` (quality & playback speed menus), `pre-line` descriptions, learning objectives, attached lesson quizzes (create/preview/edit/delete), downloadable/external documents, chapter-lesson outline navigation (with quiz count badges and prev/next controls), and in-place editing/creation via `LessonFormDialog.vue`.
+3. **Lesson Detail (`TeacherLessonDetailView.vue`)**: Uses `TeacherTopbar.vue` and shared Light/Dark `--ts-*` theme tokens. Loads course metadata from `useTeacherCoursesStore`, live chapter/lesson/resource data from `useTeacherChaptersStore` (`GET /api/courses/teacher/{courseId}/chapters`), and lesson-linked quizzes from `useQuizStore`; renders real YouTube embeds / custom `LessonVideoPlayer.vue` (real Cloudinary adaptive quality `c_limit,h_<height>,q_auto` & playback speed menus), merged `pre-line` description ("Nội dung & Mục tiêu học tập"), attached lesson quizzes (create/preview/edit/delete), downloadable/external documents, chapter-lesson outline navigation (with quiz count badges and prev/next controls), and in-place live editing/creation/deletion via `LessonFormDialog.vue`.
 4. **Sidebar (`TeacherSidebar.vue`)**: Displays live `auth.account` name, initials, role, and logout action, plus navigation to `/teacher/courses` and `/quiz`.
 
 ### Flow D: Quiz Studio & Player Preview (`/quiz/**` — Client-Side Local Persistence)
