@@ -1,6 +1,6 @@
 export type LessonMediaKind = 'VIDEO' | 'DOCUMENT'
 export type LessonResourceProvider = 'CLOUDINARY' | 'YOUTUBE' | 'EXTERNAL'
-export type LessonPrimaryType = 'VIDEO' | 'DOCUMENT'
+export type CloudinaryUploadPurpose = 'LESSON_VIDEO' | 'LESSON_DOCUMENT' | 'COURSE_THUMBNAIL'
 
 export interface LessonResource {
   id: number
@@ -33,9 +33,6 @@ export interface Lesson {
   lessonName: string
   displayOrder: number
   description: string
-  objectives: string[]
-  primaryType: LessonPrimaryType
-  durationText: string
   isPreview: boolean
   resources: LessonResource[]
   createdAt: string
@@ -60,9 +57,6 @@ export interface LessonFormInput {
   chapterId: number
   lessonName: string
   description: string
-  objectives: string[]
-  primaryType: LessonPrimaryType
-  durationText: string
   isPreview: boolean
   videoResource: LessonResourceInput | null
   documentResources: LessonResourceInput[]
@@ -76,10 +70,36 @@ export interface CourseChapterStats {
   previewCount: number
 }
 
+export interface CourseChaptersData {
+  courseId: number
+  stats: CourseChapterStats
+  chapters: Chapter[]
+}
+
 export interface LocatedLesson {
   chapter: Chapter
   lesson: Lesson
   chapterIndex: number
   lessonIndex: number
   globalOrder: number
+}
+
+export interface CloudinaryUploadSignature {
+  cloudName: string
+  apiKey: string
+  timestamp: number
+  folder: string
+  resourceType: string
+  signature: string
+  uploadUrl: string
+  maxFileSizeBytes: number
+}
+
+export interface UploadedCloudinaryAsset {
+  providerAssetId: string | null
+  providerPublicId: string
+  sourceUrl: string
+  fileName: string
+  fileFormat: string
+  fileSizeBytes: number
 }

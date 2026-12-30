@@ -1,22 +1,23 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import {
   CheckCircle2,
   ExternalLink,
   FileText,
   Film,
   Link2,
+  Loader2,
   Plus,
   Trash2,
   UploadCloud,
   Youtube,
 } from 'lucide-vue-next'
 import type { LessonResourceInput, LessonResourceProvider } from '../../../models/chapter'
+import { useTeacherChaptersStore } from '../../../stores/teacherChapters'
 import {
   buildYouTubeEmbedUrl,
   extractFileExtension,
   formatFileSize,
-  isBlobUrl,
   isValidHttpUrl,
   providerLabel,
 } from '../../../utils/lessonMedia'
@@ -25,15 +26,25 @@ import LessonVideoPlayer from './LessonVideoPlayer.vue'
 const MAX_VIDEO_SIZE_BYTES = 500 * 1024 * 1024
 const MAX_DOCUMENT_SIZE_BYTES = 50 * 1024 * 1024
 
-const props = defineProps<{
-  videoResource: LessonResourceInput | null
-  documentResources: LessonResourceInput[]
-}>()
+const props = withDefaults(
+  defineProps<{
+    courseId: number
+    videoResource: LessonResourceInput | null
+    documentResources: LessonResourceInput[]
+    disabled?: boolean
+  }>(),
+  {
+    disabled: false,
+  },
+)
 
 const emit = defineEmits<{
   'update:videoResource': [value: LessonResourceInput | null]
   'update:documentResources': [value: LessonResourceInput[]]
+  uploadingChange: [uploading: boolean]
 }>()
+
+const chaptersStore = useTeacherChaptersStore()
 
 const activeVideoProvider = ref<LessonResourceProvider>(props.videoResource?.provider ?? 'YOUTUBE')
 const videoUrlDraft = ref(
@@ -45,12 +56,41 @@ const videoDragOver = ref(false)
 const docDragOver = ref(false)
 const mediaError = ref('')
 
+const uploadingVideo = ref(false)
+const videoUploadPercent = ref(0)
+const uploadingVideoName = ref('')
+
+const uploadingDocs = ref(false)
+const docUploadPercent = ref(0)
+const docUploadLabel = ref('')
+
 const docLinkTitle = ref('')
 const docLinkUrl = ref('')
 const showDocLinkForm = ref(false)
 
 const videoInputRef = ref<HTMLInputElement | null>(null)
 const docInputRef = ref<HTMLInputElement | null>(null)
+
+const isUploading = computed(() => uploadingVideo.value || uploadingDocs.value)
+const controlsLocked = computed(() => props.disabled || isUploading.value)
+
+watch(isUploading, (value) => {
+  emit('uploadingChange', value)
+})
+
+watch(
+  () => props.videoResource,
+  (next) => {
+    if (!next) {
+      if (activeVideoProvider.value !== 'CLOUDINARY') {
+        videoUrlDraft.value = ''
+      }
+      return
+    }
+    activeVideoProvider.value = next.provider
+    videoUrlDraft.value = next.provider === 'CLOUDINARY' ? '' : next.sourceUrl
+  },
+)
 
 const youtubeEmbedUrl = computed(() => {
   if (activeVideoProvider.value !== 'YOUTUBE') return null
@@ -61,6 +101,7 @@ const youtubeEmbedUrl = computed(() => {
 const hasVideoAttachment = computed(() => Boolean(props.videoResource))
 
 function selectVideoProvider(provider: LessonResourceProvider) {
+  if (controlsLocked.value) return
   mediaError.value = ''
   activeVideoProvider.value = provider
 
@@ -118,9 +159,9 @@ function handleVideoUrlInput(rawValue: string) {
   }
 }
 
-function processVideoFile(file: File | undefined) {
+async function processVideoFile(file: File | undefined) {
+  if (controlsLocked.value || !file) return
   mediaError.value = ''
-  if (!file) return
 
   if (!file.type.startsWith('video/')) {
     mediaError.value = 'Vui lòng chọn tệp video hợp lệ (.mp4, .webm, .mov).'
@@ -131,74 +172,147 @@ function processVideoFile(file: File | undefined) {
     return
   }
 
-  const previewUrl = URL.createObjectURL(file)
   activeVideoProvider.value = 'CLOUDINARY'
-  emit('update:videoResource', {
-    id: props.videoResource?.id,
-    mediaKind: 'VIDEO',
-    provider: 'CLOUDINARY',
-    sourceUrl: previewUrl,
-    fileName: file.name,
-    fileFormat: extractFileExtension(file.name) ?? 'MP4',
-    fileSizeBytes: file.size,
-  })
+  uploadingVideo.value = true
+  videoUploadPercent.value = 0
+  uploadingVideoName.value = file.name
+
+  try {
+    const uploaded = await chaptersStore.uploadMedia(
+      props.courseId,
+      file,
+      'LESSON_VIDEO',
+      (percent) => {
+        videoUploadPercent.value = percent
+      },
+    )
+
+    if (!uploaded) {
+      mediaError.value =
+        chaptersStore.error || 'Tải video lên Cloudinary thất bại. Vui lòng thử lại.'
+      chaptersStore.clearError()
+      return
+    }
+
+    emit('update:videoResource', {
+      id: props.videoResource?.id,
+      mediaKind: 'VIDEO',
+      provider: 'CLOUDINARY',
+      providerAssetId: uploaded.providerAssetId,
+      providerPublicId: uploaded.providerPublicId,
+      sourceUrl: uploaded.sourceUrl,
+      fileName: uploaded.fileName,
+      fileFormat: uploaded.fileFormat,
+      fileSizeBytes: uploaded.fileSizeBytes,
+    })
+  } finally {
+    uploadingVideo.value = false
+    uploadingVideoName.value = ''
+    videoUploadPercent.value = 0
+  }
 }
 
 function onVideoFileChange(event: Event) {
   const target = event.target as HTMLInputElement
-  processVideoFile(target.files?.[0])
+  void processVideoFile(target.files?.[0])
   target.value = ''
 }
 
 function onVideoDrop(event: DragEvent) {
   videoDragOver.value = false
-  processVideoFile(event.dataTransfer?.files?.[0])
+  if (controlsLocked.value) return
+  void processVideoFile(event.dataTransfer?.files?.[0])
 }
 
 function clearVideo() {
+  if (controlsLocked.value) return
   mediaError.value = ''
   videoUrlDraft.value = ''
   emit('update:videoResource', null)
 }
 
-function processDocumentFiles(fileList: FileList | null) {
+async function processDocumentFiles(fileList: FileList | null) {
+  if (controlsLocked.value || !fileList || fileList.length === 0) return
   mediaError.value = ''
-  if (!fileList || fileList.length === 0) return
 
-  const appended: LessonResourceInput[] = []
-  for (const file of Array.from(fileList)) {
+  const files = Array.from(fileList)
+  const validFiles: File[] = []
+  for (const file of files) {
     if (file.size > MAX_DOCUMENT_SIZE_BYTES) {
       mediaError.value = `Tệp "${file.name}" vượt quá giới hạn 50 MB.`
       continue
     }
-    const previewUrl = URL.createObjectURL(file)
-    appended.push({
-      mediaKind: 'DOCUMENT',
-      provider: 'CLOUDINARY',
-      sourceUrl: previewUrl,
-      fileName: file.name,
-      fileFormat: extractFileExtension(file.name) ?? 'FILE',
-      fileSizeBytes: file.size,
-    })
+    validFiles.push(file)
   }
 
-  if (appended.length > 0) {
-    emit('update:documentResources', [...props.documentResources, ...appended])
+  if (validFiles.length === 0) return
+
+  uploadingDocs.value = true
+  docUploadPercent.value = 0
+  let currentDocs = [...props.documentResources]
+
+  try {
+    for (let index = 0; index < validFiles.length; index += 1) {
+      const file = validFiles[index]
+      if (!file) continue
+      docUploadLabel.value =
+        validFiles.length > 1
+          ? `Đang tải lên (${index + 1}/${validFiles.length}): ${file.name}`
+          : `Đang tải lên: ${file.name}`
+      docUploadPercent.value = 0
+
+      const uploaded = await chaptersStore.uploadMedia(
+        props.courseId,
+        file,
+        'LESSON_DOCUMENT',
+        (percent) => {
+          docUploadPercent.value = percent
+        },
+      )
+
+      if (!uploaded) {
+        mediaError.value =
+          chaptersStore.error || `Tải tài liệu "${file.name}" lên Cloudinary thất bại.`
+        chaptersStore.clearError()
+        break
+      }
+
+      currentDocs = [
+        ...currentDocs,
+        {
+          mediaKind: 'DOCUMENT',
+          provider: 'CLOUDINARY',
+          providerAssetId: uploaded.providerAssetId,
+          providerPublicId: uploaded.providerPublicId,
+          sourceUrl: uploaded.sourceUrl,
+          fileName: uploaded.fileName,
+          fileFormat: uploaded.fileFormat,
+          fileSizeBytes: uploaded.fileSizeBytes,
+        },
+      ]
+      emit('update:documentResources', currentDocs)
+    }
+  } finally {
+    uploadingDocs.value = false
+    docUploadPercent.value = 0
+    docUploadLabel.value = ''
   }
 }
 
 function onDocumentFileChange(event: Event) {
   const target = event.target as HTMLInputElement
-  processDocumentFiles(target.files)
+  void processDocumentFiles(target.files)
   target.value = ''
 }
 
 function onDocumentDrop(event: DragEvent) {
   docDragOver.value = false
-  processDocumentFiles(event.dataTransfer?.files ?? null)
+  if (controlsLocked.value) return
+  void processDocumentFiles(event.dataTransfer?.files ?? null)
 }
 
 function addExternalDocumentLink() {
+  if (controlsLocked.value) return
   mediaError.value = ''
   const title = docLinkTitle.value.trim()
   const url = docLinkUrl.value.trim()
@@ -234,6 +348,7 @@ function updateDocumentTitle(index: number, nextTitle: string) {
 }
 
 function removeDocument(index: number) {
+  if (controlsLocked.value) return
   const copy = props.documentResources.filter((_, idx) => idx !== index)
   emit('update:documentResources', copy)
 }
@@ -252,6 +367,7 @@ function removeDocument(index: number) {
           v-if="hasVideoAttachment"
           type="button"
           class="res-clear-btn"
+          :disabled="controlsLocked"
           @click="clearVideo"
         >
           <Trash2 :size="13" /> Gỡ video
@@ -265,6 +381,7 @@ function removeDocument(index: number) {
           class="res-provider-tab"
           :class="{ active: activeVideoProvider === 'YOUTUBE' }"
           :aria-selected="activeVideoProvider === 'YOUTUBE'"
+          :disabled="controlsLocked"
           @click="selectVideoProvider('YOUTUBE')"
         >
           <Youtube :size="15" /> YouTube
@@ -275,9 +392,10 @@ function removeDocument(index: number) {
           class="res-provider-tab"
           :class="{ active: activeVideoProvider === 'CLOUDINARY' }"
           :aria-selected="activeVideoProvider === 'CLOUDINARY'"
+          :disabled="controlsLocked"
           @click="selectVideoProvider('CLOUDINARY')"
         >
-          <UploadCloud :size="15" /> Tải tệp lên
+          <UploadCloud :size="15" /> Tải lên Cloudinary
         </button>
         <button
           type="button"
@@ -285,6 +403,7 @@ function removeDocument(index: number) {
           class="res-provider-tab"
           :class="{ active: activeVideoProvider === 'EXTERNAL' }"
           :aria-selected="activeVideoProvider === 'EXTERNAL'"
+          :disabled="controlsLocked"
           @click="selectVideoProvider('EXTERNAL')"
         >
           <Link2 :size="15" /> Liên kết ngoài
@@ -300,6 +419,7 @@ function removeDocument(index: number) {
             type="url"
             maxlength="2000"
             :value="videoUrlDraft"
+            :disabled="controlsLocked"
             placeholder="https://www.youtube.com/watch?v=... hoặc https://youtu.be/..."
             @input="handleVideoUrlInput(($event.target as HTMLInputElement).value)"
           />
@@ -324,28 +444,44 @@ function removeDocument(index: number) {
         </p>
       </div>
 
-      <!-- Upload video (Cloudinary ready) -->
+      <!-- Upload video (Cloudinary Signed Direct Upload) -->
       <div v-else-if="activeVideoProvider === 'CLOUDINARY'" class="res-panel">
         <input
           ref="videoInputRef"
           type="file"
           accept="video/mp4,video/webm,video/quicktime,.mp4,.webm,.mov"
           class="res-hidden-input"
+          :disabled="controlsLocked"
           @change="onVideoFileChange"
         />
+
+        <div v-if="uploadingVideo" class="res-upload-progress" role="status">
+          <div class="res-upload-progress-head">
+            <span class="res-upload-progress-title">
+              <Loader2 :size="15" class="spinning" />
+              Đang tải video lên Cloudinary: {{ uploadingVideoName }}
+            </span>
+            <strong>{{ videoUploadPercent }}%</strong>
+          </div>
+          <div class="res-progress-track">
+            <div class="res-progress-fill" :style="{ width: `${videoUploadPercent}%` }" />
+          </div>
+        </div>
+
         <div
+          v-else
           class="res-dropzone"
-          :class="{ dragging: videoDragOver }"
-          @dragover.prevent="videoDragOver = true"
+          :class="{ dragging: videoDragOver, disabled: controlsLocked }"
+          @dragover.prevent="videoDragOver = !controlsLocked"
           @dragleave.prevent="videoDragOver = false"
           @drop.prevent="onVideoDrop"
-          @click="videoInputRef?.click()"
+          @click="!controlsLocked && videoInputRef?.click()"
         >
           <div class="res-dropzone-icon">
             <UploadCloud :size="22" />
           </div>
           <strong>Kéo thả tệp video vào đây hoặc nhấn để chọn tệp</strong>
-          <span>Hỗ trợ MP4, WebM, MOV · Tối đa 500 MB (sẵn sàng tải lên Cloudinary)</span>
+          <span>Hỗ trợ MP4, WebM, MOV · Tối đa 500 MB · Tải thẳng lên Cloudinary (hỗ trợ chỉnh chất lượng 360p–1080p)</span>
         </div>
 
         <div
@@ -374,9 +510,6 @@ function removeDocument(index: number) {
               :provider="videoResource.provider"
             />
           </div>
-          <p v-else class="res-inline-warn">
-            Tệp cục bộ đã lưu thông tin nhưng cần chọn lại sau khi làm mới trang cho tới khi kết nối Cloudinary.
-          </p>
         </div>
       </div>
 
@@ -389,6 +522,7 @@ function removeDocument(index: number) {
             type="url"
             maxlength="2000"
             :value="videoUrlDraft"
+            :disabled="controlsLocked"
             placeholder="https://cdn.example.com/lessons/bai-1.mp4"
             @input="handleVideoUrlInput(($event.target as HTMLInputElement).value)"
           />
@@ -421,6 +555,7 @@ function removeDocument(index: number) {
           <button
             type="button"
             class="res-mini-btn"
+            :disabled="controlsLocked"
             @click="docInputRef?.click()"
           >
             <UploadCloud :size="14" /> Tải tệp
@@ -428,6 +563,7 @@ function removeDocument(index: number) {
           <button
             type="button"
             class="res-mini-btn"
+            :disabled="controlsLocked"
             @click="showDocLinkForm = !showDocLinkForm"
           >
             <Plus :size="14" /> Thêm liên kết
@@ -441,19 +577,34 @@ function removeDocument(index: number) {
         multiple
         accept=".pdf,.doc,.docx,.ppt,.pptx,.xls,.xlsx,.zip,.txt,.md"
         class="res-hidden-input"
+        :disabled="controlsLocked"
         @change="onDocumentFileChange"
       />
 
+      <div v-if="uploadingDocs" class="res-upload-progress" role="status">
+        <div class="res-upload-progress-head">
+          <span class="res-upload-progress-title">
+            <Loader2 :size="15" class="spinning" />
+            {{ docUploadLabel }}
+          </span>
+          <strong>{{ docUploadPercent }}%</strong>
+        </div>
+        <div class="res-progress-track">
+          <div class="res-progress-fill" :style="{ width: `${docUploadPercent}%` }" />
+        </div>
+      </div>
+
       <div
+        v-else
         class="res-dropzone compact"
-        :class="{ dragging: docDragOver }"
-        @dragover.prevent="docDragOver = true"
+        :class="{ dragging: docDragOver, disabled: controlsLocked }"
+        @dragover.prevent="docDragOver = !controlsLocked"
         @dragleave.prevent="docDragOver = false"
         @drop.prevent="onDocumentDrop"
-        @click="docInputRef?.click()"
+        @click="!controlsLocked && docInputRef?.click()"
       >
         <FileText :size="18" />
-        <span>Kéo thả tài liệu (PDF, Word, Slide, ZIP — tối đa 50 MB/tệp) hoặc nhấn để chọn</span>
+        <span>Kéo thả tài liệu (PDF, Word, Slide, ZIP — tối đa 50 MB/tệp) để tải thẳng lên Cloudinary</span>
       </div>
 
       <div v-if="showDocLinkForm" class="res-link-form">
@@ -462,20 +613,32 @@ function removeDocument(index: number) {
             v-model="docLinkTitle"
             type="text"
             maxlength="255"
+            :disabled="controlsLocked"
             placeholder="Tên tài liệu (VD: Slide bài giảng Chương 1)"
           />
           <input
             v-model="docLinkUrl"
             type="url"
             maxlength="2000"
+            :disabled="controlsLocked"
             placeholder="https://drive.google.com/..."
           />
         </div>
         <div class="res-link-form-actions">
-          <button type="button" class="btn ghost-btn res-btn-sm" @click="showDocLinkForm = false">
+          <button
+            type="button"
+            class="btn ghost-btn res-btn-sm"
+            :disabled="controlsLocked"
+            @click="showDocLinkForm = false"
+          >
             Đóng
           </button>
-          <button type="button" class="btn primary-btn res-btn-sm" @click="addExternalDocumentLink">
+          <button
+            type="button"
+            class="btn primary-btn res-btn-sm"
+            :disabled="controlsLocked"
+            @click="addExternalDocumentLink"
+          >
             Thêm tài liệu
           </button>
         </div>
@@ -484,7 +647,7 @@ function removeDocument(index: number) {
       <div v-if="documentResources.length" class="res-doc-list">
         <div
           v-for="(doc, index) in documentResources"
-          :key="doc.id ?? `${doc.fileName}-${index}`"
+          :key="doc.id ?? `${doc.providerPublicId ?? doc.fileName}-${index}`"
           class="res-doc-row"
         >
           <div class="res-doc-icon">
@@ -496,6 +659,7 @@ function removeDocument(index: number) {
               class="res-doc-title-input"
               :value="doc.fileName"
               maxlength="255"
+              :disabled="controlsLocked"
               aria-label="Tên tài liệu"
               @input="updateDocumentTitle(index, ($event.target as HTMLInputElement).value)"
             />
@@ -503,18 +667,13 @@ function removeDocument(index: number) {
               {{ doc.fileFormat || 'FILE' }}
               <template v-if="doc.fileSizeBytes">· {{ formatFileSize(doc.fileSizeBytes) }}</template>
               · {{ providerLabel(doc.provider) }}
-              <template v-if="doc.provider === 'CLOUDINARY' && !doc.sourceUrl">
-                · <em>(chưa có tệp cục bộ)</em>
-              </template>
-              <template v-else-if="isBlobUrl(doc.sourceUrl)">
-                · <em>(bản xem trước cục bộ)</em>
-              </template>
             </span>
           </div>
           <button
             type="button"
             class="ch-icon-btn danger"
             aria-label="Xóa tài liệu"
+            :disabled="controlsLocked"
             @click="removeDocument(index)"
           >
             <Trash2 :size="15" />

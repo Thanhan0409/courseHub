@@ -51,6 +51,7 @@ export interface CourseResponseDto {
   teacherId: number
   createdDate: string
   updatedDate: string
+  lessonCount: number
   categories: CategoryResponseDto[]
   thumbnail: ThumbnailResponseDto | null
   latestReview: CourseReviewResponseDto | null

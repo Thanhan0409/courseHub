@@ -955,6 +955,12 @@
   color: var(--ts-muted);
 }
 
+.ch-field-err {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ts-danger);
+}
+
 .ch-error-banner {
   margin: 0;
   padding: 11px 13px;
@@ -1196,6 +1202,57 @@
 .res-dropzone.dragging {
   border-color: var(--ts-brand);
   background: var(--ts-brand-soft);
+}
+
+.res-dropzone.disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+  pointer-events: none;
+}
+
+.res-upload-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 14px 16px;
+  border: 1px solid var(--ts-brand-border);
+  border-radius: 12px;
+  background: var(--ts-brand-soft);
+}
+
+.res-upload-progress-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 12.5px;
+  color: var(--ts-brand-text);
+}
+
+.res-upload-progress-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 700;
+}
+
+.res-progress-track {
+  width: 100%;
+  height: 7px;
+  border-radius: 999px;
+  background: rgba(79, 70, 229, 0.18);
+  overflow: hidden;
+}
+
+.res-progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--ts-brand);
+  transition: width 0.2s ease;
 }
 
 .res-dropzone-icon {
